@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Logs & OS noise
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Environment & secrets
+.env
+.env.*
+
+# Saved browser HTML captures (never commit personal captures)
+*.html.bak
+*_files/
+*.download
+!sidepanel.html
+!dashboard.html
+
+# Editor folders
+.vscode/
+.idea/

@@ -1,0 +1,81 @@
+export const DEFAULT_INDEX_WATCHLIST: string[] = [
+  'NIFTY',
+  'BANKNIFTY',
+  'FINNIFTY',
+  'MIDCPNIFTY',
+  'SENSEX',
+];
+
+export const DEFAULT_STOCK_WATCHLIST: string[] = [
+  'RELIANCE',
+  'HDFCBANK',
+  'ICICIBANK',
+  'INFY',
+  'TCS',
+  'SBIN',
+  'AXISBANK',
+  'KOTAKBANK',
+  'ITC',
+  'LT',
+  'BHARTIARTL',
+  'BAJFINANCE',
+  'TATAMOTORS',
+  'TATASTEEL',
+  'MARUTI',
+  'SUNPHARMA',
+  'M&M',
+  'HINDUNILVR',
+  'NTPC',
+  'POWERGRID',
+  'ADANIENT',
+  'ADANIPORTS',
+  'HCLTECH',
+  'WIPRO',
+  'INDUSINDBK',
+];
+
+export interface EventRiskFlag {
+  id: string;
+  symbol: string; // e.g. 'RELIANCE' or 'ALL' or 'NIFTY'
+  label: string; // e.g. 'Q3 Earnings', 'RBI MPC', 'Union Budget'
+  dateIso: string; // YYYY-MM-DD
+  severity: 'HIGH' | 'MEDIUM';
+  skipNakedShortVol: boolean;
+}
+
+export interface WatchlistConfig {
+  indices: string[];
+  stocks: string[];
+  eventFlags: EventRiskFlag[];
+}
+
+export const DEFAULT_WATCHLIST_CONFIG: WatchlistConfig = {
+  indices: DEFAULT_INDEX_WATCHLIST,
+  stocks: DEFAULT_STOCK_WATCHLIST,
+  eventFlags: [],
+};
+
+/**
+ * Returns active event risk flags affecting `symbol` within the next `windowDays` days.
+ */
+export function getActiveEventFlags(
+  symbol: string,
+  flags: EventRiskFlag[],
+  nowMs = Date.now(),
+  windowDays = 5,
+): EventRiskFlag[] {
+  const sym = symbol.toUpperCase();
+  const todayMs = Date.UTC(
+    new Date(nowMs).getUTCFullYear(),
+    new Date(nowMs).getUTCMonth(),
+    new Date(nowMs).getUTCDate(),
+  );
+  const maxMs = todayMs + windowDays * 86400_000;
+  return flags.filter((f) => {
+    const fs = f.symbol.toUpperCase();
+    if (fs !== sym && fs !== 'ALL' && fs !== 'INDEX') return false;
+    const dMs = Date.parse(`${f.dateIso}T00:00:00Z`);
+    if (!Number.isFinite(dMs)) return false;
+    return dMs >= todayMs - 86400_000 && dMs <= maxMs;
+  });
+}

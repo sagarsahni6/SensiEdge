@@ -1,0 +1,376 @@
+import type { ExpiryChainData, OptionContract } from '../types/market';
+import type { StrategyFamilyId, StrategyLeg } from '../types/strategy';
+
+export interface StrategyFamilyMeta {
+  id: StrategyFamilyId;
+  label: string;
+  category: 'NEUTRAL' | 'BULLISH' | 'BEARISH' | 'VOLATILITY' | 'MULTI_EXPIRY';
+  requiresMultiExpiry?: boolean;
+  defaultSelected?: boolean;
+}
+
+export const STRATEGY_FAMILIES: StrategyFamilyMeta[] = [
+  { id: 'iron_condor', label: 'Iron Condor', category: 'NEUTRAL', defaultSelected: true },
+  { id: 'iron_fly', label: 'Iron Fly', category: 'NEUTRAL', defaultSelected: true },
+  { id: 'short_strangle', label: 'Short Strangle', category: 'NEUTRAL', defaultSelected: true },
+  { id: 'short_straddle', label: 'Short Straddle', category: 'NEUTRAL', defaultSelected: true },
+  { id: 'jade_lizard', label: 'Jade Lizard', category: 'NEUTRAL', defaultSelected: true },
+  { id: 'reverse_jade_lizard', label: 'Reverse Jade Lizard', category: 'NEUTRAL', defaultSelected: false },
+  { id: 'broken_wing_butterfly', label: 'Broken-Wing Fly', category: 'NEUTRAL', defaultSelected: true },
+  { id: 'bull_put_spread', label: 'Bull Put Spread', category: 'BULLISH', defaultSelected: true },
+  { id: 'bull_call_spread', label: 'Bull Call Spread', category: 'BULLISH', defaultSelected: true },
+  { id: 'bear_call_spread', label: 'Bear Call Spread', category: 'BEARISH', defaultSelected: true },
+  { id: 'bear_put_spread', label: 'Bear Put Spread', category: 'BEARISH', defaultSelected: true },
+  { id: 'long_call_butterfly', label: 'Long Call Fly', category: 'NEUTRAL', defaultSelected: true },
+  { id: 'long_put_butterfly', label: 'Long Put Fly', category: 'NEUTRAL', defaultSelected: false },
+  { id: 'call_ratio_spread', label: 'Call Ratio (1:2)', category: 'BULLISH', defaultSelected: true },
+  { id: 'put_ratio_spread', label: 'Put Ratio (1:2)', category: 'BEARISH', defaultSelected: true },
+  { id: 'call_backspread', label: 'Call Backspread (1:2)', category: 'VOLATILITY', defaultSelected: false },
+  { id: 'put_backspread', label: 'Put Backspread (1:2)', category: 'VOLATILITY', defaultSelected: false },
+  { id: 'long_straddle', label: 'Long Straddle', category: 'VOLATILITY', defaultSelected: true },
+  { id: 'long_strangle', label: 'Long Strangle', category: 'VOLATILITY', defaultSelected: true },
+  { id: 'call_calendar', label: 'Call Calendar', category: 'MULTI_EXPIRY', requiresMultiExpiry: true, defaultSelected: true },
+  { id: 'put_calendar', label: 'Put Calendar', category: 'MULTI_EXPIRY', requiresMultiExpiry: true, defaultSelected: true },
+  { id: 'call_diagonal', label: 'Call Diagonal', category: 'MULTI_EXPIRY', requiresMultiExpiry: true, defaultSelected: true },
+  { id: 'put_diagonal', label: 'Put Diagonal', category: 'MULTI_EXPIRY', requiresMultiExpiry: true, defaultSelected: true },
+  { id: 'double_calendar', label: 'Double Calendar', category: 'MULTI_EXPIRY', requiresMultiExpiry: true, defaultSelected: true },
+];
+
+export interface CandidateBlueprint {
+  name: string;
+  family: StrategyFamilyId;
+  category: StrategyFamilyMeta['category'];
+  legs: StrategyLeg[];
+}
+
+export function contractToLeg(
+  c: OptionContract,
+  action: 'BUY' | 'SELL',
+  lots: number,
+  forwardPrice: number,
+  fallbackIv: number,
+  idx: number,
+): StrategyLeg {
+  return {
+    id: `${c.expiry}-${c.strike}-${c.optionType}-${action}-${idx}`,
+    underlying: c.underlying,
+    expiry: c.expiry,
+    expiryLabel: c.expiryLabel,
+    strike: c.strike,
+    optionType: c.optionType,
+    action,
+    lots,
+    lotSize: c.lotSize,
+    entryPrice: c.ltp,
+    currentLtp: c.ltp,
+    iv: c.iv && c.iv > 0 ? c.iv : fallbackIv,
+    forwardPrice,
+    tradingsymbol: c.tradingsymbol,
+    oi: c.oi,
+    volume: c.volume,
+    greeks: c.greeks ?? undefined,
+    isLiquid: c.isLiquid,
+    warnings: c.liquidityWarnings,
+  };
+}
+
+function getSortedStrikes(chain: ExpiryChainData, validCheck: (c: OptionContract) => boolean): number[] {
+  const strikes = new Set<number>();
+  for (const [k, c] of Object.entries(chain.calls)) {
+    if (validCheck(c)) strikes.add(Number(k));
+  }
+  for (const [k, p] of Object.entries(chain.puts)) {
+    if (validCheck(p)) strikes.add(Number(k));
+  }
+  return Array.from(strikes).sort((a, b) => a - b);
+}
+
+function findAtmIndex(strikes: number[], atm: number): number {
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  strikes.forEach((s, i) => {
+    const d = Math.abs(s - atm);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  });
+  return bestIdx;
+}
+
+export function enumerateCandidates(
+  primary: ExpiryChainData,
+  secondary: ExpiryChainData | null,
+  enabledFamilies: Set<StrategyFamilyId>,
+  lots: number,
+  validCheck: (c: OptionContract) => boolean,
+): CandidateBlueprint[] {
+  const out: CandidateBlueprint[] = [];
+  const strikes = getSortedStrikes(primary, validCheck);
+  if (strikes.length < 3) return out;
+  const fwd = primary.futurePrice > 0 ? primary.futurePrice : strikes[Math.floor(strikes.length / 2)];
+  const atmIdx = findAtmIndex(strikes, primary.atmStrike > 0 ? primary.atmStrike : fwd);
+  const atmIv = primary.atmIv ?? 0.14;
+
+  const ce = (s: number): OptionContract | undefined => {
+    const c = primary.calls[s];
+    return c && validCheck(c) ? c : undefined;
+  };
+  const pe = (s: number): OptionContract | undefined => {
+    const p = primary.puts[s];
+    return p && validCheck(p) ? p : undefined;
+  };
+
+  const push = (
+    family: StrategyFamilyId,
+    label: string,
+    category: StrategyFamilyMeta['category'],
+    rawLegs: Array<{ c: OptionContract | undefined; action: 'BUY' | 'SELL'; mult?: number; fwd?: number; iv?: number }>,
+  ) => {
+    if (!enabledFamilies.has(family)) return;
+    if (rawLegs.some((x) => !x.c)) return;
+    const legs = rawLegs.map((x, idx) =>
+      contractToLeg(x.c!, x.action, lots * (x.mult ?? 1), x.fwd ?? fwd, x.iv ?? atmIv, idx),
+    );
+    out.push({ name: label, family, category, legs });
+  };
+
+  // --- ATM-anchored neutral / volatility ---
+  const atmK = strikes[atmIdx];
+  push('short_straddle', `Short Straddle ${atmK}`, 'NEUTRAL', [
+    { c: ce(atmK), action: 'SELL' },
+    { c: pe(atmK), action: 'SELL' },
+  ]);
+  push('long_straddle', `Long Straddle ${atmK}`, 'VOLATILITY', [
+    { c: ce(atmK), action: 'BUY' },
+    { c: pe(atmK), action: 'BUY' },
+  ]);
+
+  // Iron Fly around ATM and ±1 strike
+  for (const offset of [-1, 0, 1]) {
+    const ci = atmIdx + offset;
+    if (ci < 0 || ci >= strikes.length) continue;
+    const bodyK = strikes[ci];
+    for (const w of [2, 3, 4, 5]) {
+      const loK = strikes[ci - w];
+      const hiK = strikes[ci + w];
+      if (!loK || !hiK) continue;
+      push('iron_fly', `Iron Fly ${loK}/${bodyK}/${hiK}`, 'NEUTRAL', [
+        { c: pe(loK), action: 'BUY' },
+        { c: pe(bodyK), action: 'SELL' },
+        { c: ce(bodyK), action: 'SELL' },
+        { c: ce(hiK), action: 'BUY' },
+      ]);
+    }
+  }
+
+  // Short/Long Strangles & Iron Condors
+  for (const pOff of [1, 2, 3, 4, 5, 6]) {
+    for (const cOff of [1, 2, 3, 4, 5, 6]) {
+      if (Math.abs(pOff - cOff) > 2) continue;
+      const spK = strikes[atmIdx - pOff];
+      const scK = strikes[atmIdx + cOff];
+      if (!spK || !scK) continue;
+      if (pOff >= 2 && cOff >= 2 && pOff <= 5 && cOff <= 5) {
+        push('short_strangle', `Short Strangle ${spK}P / ${scK}C`, 'NEUTRAL', [
+          { c: pe(spK), action: 'SELL' },
+          { c: ce(scK), action: 'SELL' },
+        ]);
+        push('long_strangle', `Long Strangle ${spK}P / ${scK}C`, 'VOLATILITY', [
+          { c: pe(spK), action: 'BUY' },
+          { c: ce(scK), action: 'BUY' },
+        ]);
+      }
+      for (const wing of [2, 3, 4]) {
+        const lpK = strikes[atmIdx - pOff - wing];
+        const lcK = strikes[atmIdx + cOff + wing];
+        if (!lpK || !lcK) continue;
+        push('iron_condor', `Iron Condor ${lpK}/${spK}P — ${scK}/${lcK}C`, 'NEUTRAL', [
+          { c: pe(lpK), action: 'BUY' },
+          { c: pe(spK), action: 'SELL' },
+          { c: ce(scK), action: 'SELL' },
+          { c: ce(lcK), action: 'BUY' },
+        ]);
+      }
+    }
+  }
+
+  // Jade Lizard (Short Put + Bear Call Spread) & Reverse Jade Lizard
+  for (const pOff of [1, 2, 3, 4]) {
+    for (const cOff of [1, 2, 3, 4]) {
+      const spK = strikes[atmIdx - pOff];
+      const scK = strikes[atmIdx + cOff];
+      const lcK = strikes[atmIdx + cOff + 2];
+      const lpK = strikes[atmIdx - pOff - 2];
+      if (spK && scK && lcK) {
+        push('jade_lizard', `Jade Lizard ${spK}P / ${scK}-${lcK}C`, 'NEUTRAL', [
+          { c: pe(spK), action: 'SELL' },
+          { c: ce(scK), action: 'SELL' },
+          { c: ce(lcK), action: 'BUY' },
+        ]);
+      }
+      if (scK && spK && lpK) {
+        push('reverse_jade_lizard', `Rev Jade Lizard ${lpK}-${spK}P / ${scK}C`, 'NEUTRAL', [
+          { c: ce(scK), action: 'SELL' },
+          { c: pe(spK), action: 'SELL' },
+          { c: pe(lpK), action: 'BUY' },
+        ]);
+      }
+    }
+  }
+
+  // Vertical Debit & Credit Spreads
+  for (const startOff of [-3, -2, -1, 0, 1, 2, 3, 4]) {
+    for (const w of [1, 2, 3, 4]) {
+      const k1 = strikes[atmIdx + startOff];
+      const k2 = strikes[atmIdx + startOff + w];
+      if (!k1 || !k2) continue;
+      if (startOff >= -1 && startOff <= 3) {
+        push('bull_call_spread', `Bull Call ${k1}/${k2}C`, 'BULLISH', [
+          { c: ce(k1), action: 'BUY' },
+          { c: ce(k2), action: 'SELL' },
+        ]);
+      }
+      if (startOff >= 0 && startOff <= 5) {
+        push('bear_call_spread', `Bear Call ${k1}/${k2}C`, 'BEARISH', [
+          { c: ce(k1), action: 'SELL' },
+          { c: ce(k2), action: 'BUY' },
+        ]);
+      }
+      const pk1 = strikes[atmIdx - startOff - w];
+      const pk2 = strikes[atmIdx - startOff];
+      if (!pk1 || !pk2) continue;
+      if (startOff >= 0 && startOff <= 5) {
+        push('bull_put_spread', `Bull Put ${pk2}/${pk1}P`, 'BULLISH', [
+          { c: pe(pk2), action: 'SELL' },
+          { c: pe(pk1), action: 'BUY' },
+        ]);
+      }
+      if (startOff >= -1 && startOff <= 3) {
+        push('bear_put_spread', `Bear Put ${pk2}/${pk1}P`, 'BEARISH', [
+          { c: pe(pk2), action: 'BUY' },
+          { c: pe(pk1), action: 'SELL' },
+        ]);
+      }
+    }
+  }
+
+  // Butterflies & Broken-Wing Butterflies
+  for (const cOff of [-1, 0, 1, 2]) {
+    const mid = atmIdx + cOff;
+    for (const w of [2, 3, 4]) {
+      const lo = strikes[mid - w];
+      const md = strikes[mid];
+      const hi = strikes[mid + w];
+      const hiBroken = strikes[mid + w + 1];
+      if (lo && md && hi) {
+        push('long_call_butterfly', `Call Fly ${lo}/${md}/${hi}`, 'NEUTRAL', [
+          { c: ce(lo), action: 'BUY' },
+          { c: ce(md), action: 'SELL', mult: 2 },
+          { c: ce(hi), action: 'BUY' },
+        ]);
+        push('long_put_butterfly', `Put Fly ${lo}/${md}/${hi}`, 'NEUTRAL', [
+          { c: pe(lo), action: 'BUY' },
+          { c: pe(md), action: 'SELL', mult: 2 },
+          { c: pe(hi), action: 'BUY' },
+        ]);
+      }
+      if (lo && md && hiBroken && cOff >= 0) {
+        push('broken_wing_butterfly', `Call BWB ${lo}/${md}/${hiBroken}`, 'NEUTRAL', [
+          { c: ce(lo), action: 'BUY' },
+          { c: ce(md), action: 'SELL', mult: 2 },
+          { c: ce(hiBroken), action: 'BUY' },
+        ]);
+      }
+    }
+  }
+
+  // Ratio Spreads & Backspreads (1:2)
+  for (const off of [0, 1, 2]) {
+    for (const w of [1, 2, 3]) {
+      const ck1 = strikes[atmIdx + off];
+      const ck2 = strikes[atmIdx + off + w];
+      if (ck1 && ck2) {
+        push('call_ratio_spread', `Call Ratio ${ck1}/${ck2} (1:2)`, 'BULLISH', [
+          { c: ce(ck1), action: 'BUY' },
+          { c: ce(ck2), action: 'SELL', mult: 2 },
+        ]);
+        push('call_backspread', `Call Backspread ${ck1}/${ck2} (1:2)`, 'VOLATILITY', [
+          { c: ce(ck1), action: 'SELL' },
+          { c: ce(ck2), action: 'BUY', mult: 2 },
+        ]);
+      }
+      const pk2 = strikes[atmIdx - off];
+      const pk1 = strikes[atmIdx - off - w];
+      if (pk1 && pk2) {
+        push('put_ratio_spread', `Put Ratio ${pk2}/${pk1} (1:2)`, 'BEARISH', [
+          { c: pe(pk2), action: 'BUY' },
+          { c: pe(pk1), action: 'SELL', mult: 2 },
+        ]);
+        push('put_backspread', `Put Backspread ${pk2}/${pk1} (1:2)`, 'VOLATILITY', [
+          { c: pe(pk2), action: 'SELL' },
+          { c: pe(pk1), action: 'BUY', mult: 2 },
+        ]);
+      }
+    }
+  }
+
+  // Multi-expiry Calendars & Diagonals
+  if (secondary && secondary.expiry > primary.expiry) {
+    const fwd2 = secondary.futurePrice > 0 ? secondary.futurePrice : fwd;
+    const iv2 = secondary.atmIv ?? atmIv;
+    const ce2 = (s: number) => {
+      const c = secondary.calls[s];
+      return c && validCheck(c) ? c : undefined;
+    };
+    const pe2 = (s: number) => {
+      const p = secondary.puts[s];
+      return p && validCheck(p) ? p : undefined;
+    };
+
+    for (const off of [-2, -1, 0, 1, 2]) {
+      const k = strikes[atmIdx + off];
+      if (!k) continue;
+      push('call_calendar', `Call Calendar ${k} (${primary.expiryLabel ?? primary.expiry}/${secondary.expiryLabel ?? secondary.expiry})`, 'MULTI_EXPIRY', [
+        { c: ce(k), action: 'SELL', fwd, iv: atmIv },
+        { c: ce2(k), action: 'BUY', fwd: fwd2, iv: iv2 },
+      ]);
+      push('put_calendar', `Put Calendar ${k} (${primary.expiryLabel ?? primary.expiry}/${secondary.expiryLabel ?? secondary.expiry})`, 'MULTI_EXPIRY', [
+        { c: pe(k), action: 'SELL', fwd, iv: atmIv },
+        { c: pe2(k), action: 'BUY', fwd: fwd2, iv: iv2 },
+      ]);
+    }
+    for (const w of [1, 2, 3]) {
+      const scK = strikes[atmIdx + w];
+      const lcK = strikes[atmIdx + w - 1];
+      if (scK && lcK) {
+        push('call_diagonal', `Call Diagonal ${lcK}→${scK}`, 'MULTI_EXPIRY', [
+          { c: ce(scK), action: 'SELL', fwd, iv: atmIv },
+          { c: ce2(lcK), action: 'BUY', fwd: fwd2, iv: iv2 },
+        ]);
+      }
+      const spK = strikes[atmIdx - w];
+      const lpK = strikes[atmIdx - w + 1];
+      if (spK && lpK) {
+        push('put_diagonal', `Put Diagonal ${lpK}→${spK}`, 'MULTI_EXPIRY', [
+          { c: pe(spK), action: 'SELL', fwd, iv: atmIv },
+          { c: pe2(lpK), action: 'BUY', fwd: fwd2, iv: iv2 },
+        ]);
+      }
+    }
+    for (const off of [1, 2, 3]) {
+      const pk = strikes[atmIdx - off];
+      const ck = strikes[atmIdx + off];
+      if (pk && ck) {
+        push('double_calendar', `Double Calendar ${pk}P / ${ck}C`, 'MULTI_EXPIRY', [
+          { c: pe(pk), action: 'SELL', fwd, iv: atmIv },
+          { c: pe2(pk), action: 'BUY', fwd: fwd2, iv: iv2 },
+          { c: ce(ck), action: 'SELL', fwd, iv: atmIv },
+          { c: ce2(ck), action: 'BUY', fwd: fwd2, iv: iv2 },
+        ]);
+      }
+    }
+  }
+
+  return out;
+}

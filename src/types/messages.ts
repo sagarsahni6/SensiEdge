@@ -1,0 +1,110 @@
+import type {
+  BuilderCapturedState,
+  DataSourceKind,
+  ExpiryChainData,
+  FiiDiiSummary,
+  HubStateSnapshot,
+  InstrumentMeta,
+  IntradayChartMetrics,
+  IntradaySnapshotRow,
+  OiProfilePoint,
+  OptionContract,
+  SensibullPageKind,
+  SnapshotDeltaWindow,
+} from './market';
+import type { BuilderCapturedLeg } from './market';
+import type { BlastSignalLogRow } from '../engine/gamma-blast';
+
+export type TapMessageKind =
+  | 'live_derivative_prices'
+  | 'instrument_metacache'
+  | 'instrument_metacache_addon'
+  | 'quotes_v2'
+  | 'get_expiries'
+  | 'oi_graph'
+  | 'compute_strategy_chart'
+  | 'calculate_margin_v3'
+  | 'blocked_strikes'
+  | 'ws_message';
+
+export interface ExactMarginResult {
+  total: number;
+  span: number;
+  exposure: number;
+  hedgeBenefit: number;
+}
+
+export interface MainTapPostMessage {
+  source: 'sensiedge-tap';
+  nonce: string;
+  kind: TapMessageKind;
+  url: string;
+  payload: unknown;
+  ts: number;
+}
+
+export interface BridgeIngestEvent {
+  type: 'INGEST';
+  page: SensibullPageKind;
+  url: string;
+  title: string;
+  source: DataSourceKind;
+  underlying: string;
+  spotPrice?: number | null;
+  spotChangePct?: number | null;
+  lotSize?: number;
+  selectedExpiry?: string | null;
+  availableExpiries?: string[];
+  chain?: ExpiryChainData;
+  chains?: Record<string, ExpiryChainData>;
+  partialContracts?: OptionContract[];
+  metas?: InstrumentMeta[];
+  metrics?: IntradayChartMetrics;
+  oiProfile?: OiProfilePoint[];
+  oiActiveTab?: string;
+  builderState?: BuilderCapturedState;
+  positions?: BuilderCapturedLeg[];
+  fiiDii?: FiiDiiSummary;
+  blockedStrikes?: string[];
+  ts: number;
+}
+
+export interface BuilderRequestLeg {
+  tradingsymbol?: string;
+  expiry: string;
+  strike: number;
+  optionType: 'CE' | 'PE';
+  action: 'BUY' | 'SELL';
+  lots: number;
+  lotSize: number;
+  entryPrice: number;
+  iv?: number;
+}
+
+export type RuntimeRequest =
+  | BridgeIngestEvent
+  | { type: 'GET_STATE' }
+  | { type: 'SET_ACTIVE_UNDERLYING'; underlying: string }
+  | { type: 'CLEAR_SNAPSHOTS'; underlying?: string }
+  | { type: 'GET_SNAPSHOTS'; underlying: string; limit?: number }
+  | { type: 'GET_DELTAS'; underlying: string }
+  | { type: 'REQUEST_ACTIVE_FETCH'; tabId?: number; underlying: string; action: 'load_expiries' | 'fetch_chain'; url?: string }
+  | { type: 'SCAN_SYMBOL'; underlying: string }
+  | { type: 'FETCH_EXACT_MARGIN'; underlying: string; legs: BuilderRequestLeg[] }
+  | { type: 'FETCH_BLOCKED_STRIKES' }
+  | { type: 'LOG_BLAST_SIGNAL'; row: BlastSignalLogRow }
+  | { type: 'GET_BLAST_SIGNALS'; underlying?: string; limit?: number }
+  | { type: 'SEND_TO_BUILDER'; underlying: string; legs: BuilderRequestLeg[] }
+  | { type: 'OPEN_DASHBOARD' };
+
+export type RuntimeResponse =
+  | { ok: true; state?: HubStateSnapshot }
+  | { ok: true; snapshots?: IntradaySnapshotRow[]; deltas?: SnapshotDeltaWindow[] }
+  | { ok: true; blastRows?: BlastSignalLogRow[]; evaluatedCount?: number; hits?: number; hitRatePct?: number | null }
+  | { ok: true; fetched?: boolean; url?: string; message?: string; margin?: ExactMarginResult; blockedStrikes?: string[] }
+  | { ok: false; error: string; fallbackUrl?: string };
+
+export interface PortBroadcastMessage {
+  type: 'STATE_UPDATE';
+  state: HubStateSnapshot;
+}

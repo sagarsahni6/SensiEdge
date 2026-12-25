@@ -1,0 +1,66 @@
+{
+  "manifest_version": 3,
+  "name": "SensiEdge — Sensibull Strategy Generator & Calculator",
+  "version": "1.0.0",
+  "description": "Multi-tab Sensibull option chain, OI, PCR, IVP & Max Pain strategy generator with Black-76 pricing, Greeks, 2026 NSE charges, and adjustment simulator.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Open SensiEdge Side Panel",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "permissions": ["sidePanel", "storage", "tabs", "scripting"],
+  "host_permissions": [
+    "https://web.sensibull.com/*",
+    "https://oxide.sensibull.com/*",
+    "https://portal.sensibull.com/*",
+    "https://sensibull.zerodha.com/*",
+    "https://sensibull.angelbroking.com/*",
+    "https://sensibull.upstox.com/*",
+    "https://sensibull.icicidirect.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://web.sensibull.com/*",
+        "https://sensibull.zerodha.com/*",
+        "https://sensibull.angelbroking.com/*",
+        "https://sensibull.upstox.com/*",
+        "https://sensibull.icicidirect.com/*"
+      ],
+      "js": ["main-tap.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://web.sensibull.com/*",
+        "https://sensibull.zerodha.com/*",
+        "https://sensibull.angelbroking.com/*",
+        "https://sensibull.upstox.com/*",
+        "https://sensibull.icicidirect.com/*",
+        "file:///*Sensibull*.html"
+      ],
+      "js": ["bridge.js"],
+      "world": "ISOLATED",
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}
