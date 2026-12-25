@@ -28,6 +28,7 @@
   - One-click **Open in Sensibull Builder** resolving exact `SQ()`/`RRe()` metacache tokens and creating a native `?builder_redirect_id=...` URL (with lot-unit quantity handling).
   - Exports: Generic Strategy CSV, Freeze-Sliced Zerodha Basket CSV, validated `sensiedge-v1` JSON export/import, and formatted Clipboard Trade Ticket.
 - **Dual Responsive UI (OLED Dark & Light Themes)**
+  - One-click **`3 Tabs`** launcher button in the top bar (and **`Open All 3 Tabs`** empty-state button) that opens Option Chain, Live Options Charts, and Open Interest Charts for your active symbol while skipping already-open tabs.
   - **Chrome Side Panel** with 2-tier 5-group dock (`Discover`, `Strategies`, `Build`, `Analytics`, `Settings`) — zero horizontal scrolling.
   - **Pop-out Dashboard Tab** with 3-column layout, **Option Chain Explorer** (`B`/`S` add to Builder, OI bars, `BLK` badges), **Compare View** (2–4 overlaid strategies), **Time-Decay & IV Scrubbing Sliders**, **Playbooks** (5 built-in + custom), **Custom Builder & Leg-Rolling Simulator**, and **IndexedDB Intraday Trend Charts**.
 
@@ -42,7 +43,62 @@
    ```
 2. Open `chrome://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and select the `dist/` folder.
-4. Open Sensibull (`https://web.sensibull.com/option-chain`, `live-options-charts`, or `open-interest/*`) and click the **SensiEdge** toolbar icon.
+4. Open the **SensiEdge** toolbar icon and click **`3 Tabs`** (or **`Open All 3 Tabs`**) to launch your Sensibull workspace.
+
+## Usage Guide (For Best Results)
+
+### 1. Best Tab Setup
+Click **`3 Tabs`** in the top bar to open all three core Sensibull pages (skipping any already open):
+1. **Option Chain** (`web.sensibull.com/option-chain`) — core prices, IV, Greeks, OI.
+2. **Live Options Charts** (`web.sensibull.com/live-options-charts`) — live **PCR**, **IVP**, **Max Pain**, **INDIAVIX**, **Futures OI**, and **ATM Straddle**.
+3. **Open Interest Charts** (`web.sensibull.com/open-interest/oi-change-vs-strike`) — intraday Call/Put OI change totals.
+
+Check the source pills at the top of SensiEdge:
+- **`API` / `WS` (green)**: Full strikes, exact `tradingsymbol` tokens, and live ticks (best accuracy).
+- **`DOM` (amber)**: Fallback scraped from visible table rows only — refresh the Sensibull tab once so `main-tap.js` captures live API feeds.
+- Click the **Expiries** download icon once when you want multi-expiry data for Calendars / Diagonals.
+
+### 2. One-Time Settings Check (`Settings`)
+- **Account Capital & Risk Limits**: Set your real capital and risk budget (defaults: `₹5,00,000` / `1.0%` risk / `35%` margin cap).
+- **Broker Preset**: Choose `Zerodha`, `Angel One`, `Dhan`, `Upstox`, `Groww`, or `Custom` so 2026 NSE charges (`STT 0.15%`, exchange txn, SEBI, stamp, GST) match your contract notes.
+- **Vol Smile Model**: Keep **Sticky-Delta Smile** as default; toggle **Sticky-Strike** briefly to stress-test pinned-skew behavior.
+- **Event Risk Flags** (`Discover → Auto Brief → Events`): Add upcoming **RBI MPC, Union Budget, Fed, or Stock Earnings** dates marked `HIGH` to block naked short-vol picks into gap events.
+- **Watchlist**: Trim the 25-stock list to the F&O symbols you actually trade for faster scans.
+
+### 3. Daily Trading Routine
+
+#### A. Find the Best Symbol (`Discover → Universe` & `Auto Brief`)
+1. Open **`Universe → Run Polite Sequential Scan`**: start with **`Indices (5)`** (~3s) or **`Indices + Stocks`** (~15s at `500ms/symbol`).
+2. Read the **Score** and **Edge** columns:
+   - **`>= 70` (green)**: Clean edge (`HIGH_IV`, `LOW_IV CAL`, `DIRECTIONAL`, or `EXPIRY PIN`).
+   - **`55–69` (amber)**: Moderate — favor defined-risk spreads.
+   - **`< 55` (red / `NO TRADE`)**: Stay out rather than forcing choppy setups.
+3. Click the top symbol to open **`Auto Brief`** with 4 profiles (`Best Overall`, `High-POP Conservative`, `Max-ROM Aggressive`, `Low-IV / Hedge`), plain-English thesis bullets, and strategy-aware **Exit Plans** (`TP / SL / Time Exit / Invalidation`).
+
+#### B. Scan, Compare & Stress-Test (`Strategies → Scan / Payoff / Compare`)
+1. Pick a **Playbook** first (*High-IV Weekly Condor*, *Low-IV Calendar Edge*, *Momentum Debit*, *Expiry Theta Scalp*, or *Conservative Defined-Risk*).
+2. Keep **Skip illiquid** and **Skip blocked strikes** checked (sync blocked strikes from **`Build → Chain → Blocked`**).
+3. **Pin 2–4 candidates** and inspect **`Compare`**: compare **`PDF` POP** (skew-adjusted) against **`LN`** (lognormal) in parentheses — large gaps reveal extra tail risk priced by skew. Prefer positive EV, short strikes outside Call/Put OI Walls, and Max Pain inside breakevens for neutral trades.
+4. In **`Payoff`**, drag **Time Scrub** and **IV Shift** sliders before entering, check **`Greek Curves`** (`Δ`, `Γ`, `Θ`, `ν`, `Vanna`, `Charm`), and click **Fetch Exact Margin** to replace local `EST` margin with Sensibull's live `EXACT_V4` SPAN+Exposure margin.
+5. Strategies are locked to **1 lot**; click **Open in Sensibull Builder** to push `1`-lot legs natively into Sensibull Builder.
+
+#### C. Expiry-Day Gamma Moves (`Discover → Gamma Blast`)
+1. Keep Sensibull open **20–30 minutes** before relying on a blast signal:
+   - **`SNAPSHOT-ONLY`**: Static estimate (lower reliability).
+   - **`LIVE-SERIES`**: Uses real `5m/15m` OI unwinding velocity & range compression (higher reliability).
+2. Read the **Phase**: `COILING` (`50–67`, watch only) → `PRIMED` (`68–75`, near `UP`/`DN` trigger or **Zero-Gamma Flip**) → `TRIGGERED_UP` / `TRIGGERED_DOWN` (`>= 76` + wall test, prefer the auto-linked defined-risk debit spread).
+3. Respect **suppression warnings** (e.g., *two-sided OI unwinding* or *PCR conflicts with wall break* often signal theta washes/traps).
+4. Review the **Signal Log & Empirical Hit-Rate** across real expiry sessions — every `PRIMED`/`TRIGGERED` call auto-evaluates after 45 minutes.
+
+#### D. Manage & Track (`Build → Builder` & `Analytics → Trends`)
+- Use **`Builder`** roll controls (`+1`/`-1` strike, **Roll Out** to next expiry, **Add Wing**) to inspect **Cashflow**, **Δ/Θ/ν/Margin Δ**, and the overlaid adjusted curve before trading.
+- Watch **`Analytics → Trends`** (`5m / 15m / 30m` deltas): falling Call OI + rising Put OI + climbing PCR confirms bullish continuation better than any single candle.
+
+### 4. Quick Checklist to Avoid Bad Results
+- Always **refresh open Sensibull tabs after reloading** the extension in `chrome://extensions`.
+- Always **verify live bid-ask spreads and limit prices** on your broker before placing orders (SensiEdge prices off LTP).
+- Never ignore **`NO-TRADE` banners** or **`HIGH` Event Flags**.
+- Use **Copy Trade Ticket** or **Zerodha Basket CSV** alongside **Open in Sensibull Builder** to double-check every leg.
 
 ## Development & Verification
 
