@@ -220,7 +220,16 @@ export function buildAutoSuggestReport(
     nowMs,
   });
 
-  const pool = scanRes.strategies;
+  // User risk caps are hard gates for recommendations (the broad scan above
+  // only widens the candidate pool; it must not null the user's limits).
+  const pool = scanRes.strategies.filter((s) => {
+    const a = s.analytics;
+    if (baseFilters.maxLossCap !== null && (a.isUnlimitedLoss || (a.maxLoss ?? Infinity) > baseFilters.maxLossCap)) return false;
+    if (baseFilters.maxMarginCap !== null && a.margin.estimated > baseFilters.maxMarginCap) return false;
+    if (a.popPct < baseFilters.minPopPct) return false;
+    if (baseFilters.minRiskReward > 0 && (a.isUnlimitedLoss || (a.riskReward !== null && a.riskReward < baseFilters.minRiskReward))) return false;
+    return true;
+  });
   const gammaBlast = predictGammaBlast(market, snapshotsBySymbol[market.underlying] ?? [], pricing, charges, margin, {
     nowMs,
   });
@@ -246,13 +255,13 @@ export function buildAutoSuggestReport(
 
   // 2. High-POP Conservative (defined-risk, highest POP)
   const conservative = [...pool]
-    .filter((s) => !pickedIds.has(s.id) && !s.analytics.isUnlimitedLoss)
+    .filter((s) => !pickedIds.has(s.id) && !s.analytics.isUnlimitedLoss && s.analytics.expectedValue >= -0.01 * Math.max(1, s.analytics.margin.estimated))
     .sort((a, b) => b.analytics.popPct - a.analytics.popPct)[0];
   pushProfile('HIGH_POP_CONSERVATIVE', 'High-POP Conservative', conservative);
 
   // 3. Max-ROM Aggressive (highest ROM / EV)
   const aggressive = [...pool]
-    .filter((s) => !pickedIds.has(s.id) && s.analytics.romPct !== null && Number.isFinite(s.analytics.romPct))
+    .filter((s) => !pickedIds.has(s.id) && !s.analytics.isUnlimitedLoss && s.analytics.expectedValue >= -0.01 * Math.max(1, s.analytics.margin.estimated) && s.analytics.romPct !== null && Number.isFinite(s.analytics.romPct))
     .sort((a, b) => (b.analytics.romPct ?? 0) - (a.analytics.romPct ?? 0))[0];
   pushProfile('MAX_ROM_AGGRESSIVE', 'Max-ROM Aggressive', aggressive);
 
@@ -285,7 +294,9 @@ export function buildAutoSuggestReport(
     bestIndex,
     bestStock,
     allOpportunities,
-    recommendations,
+    // NO-TRADE means no actionable cards: never render green Build buttons
+    // under a NO-TRADE verdict.
+    recommendations: verdict === 'NO_TRADE' ? [] : recommendations,
     gammaBlast,
     macroNote,
     generatedAt: nowMs,

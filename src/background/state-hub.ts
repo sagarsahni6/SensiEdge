@@ -23,6 +23,7 @@ function preferValue<T>(
 ): SourcedValue<T> | null {
   if (!incoming) return current ?? null;
   if (!current) return incoming;
+  if (incoming.updatedAt < current.updatedAt - 1000) return current; // stale never overwrites fresh
   const ageMs = incoming.updatedAt - current.updatedAt;
   // Higher priority wins unless existing value is stale (>15s older)
   if (SOURCE_PRIORITY[incoming.source] >= SOURCE_PRIORITY[current.source] || ageMs > 15_000) {
@@ -33,6 +34,7 @@ function preferValue<T>(
 
 function mergeContract(existing: OptionContract | undefined, incoming: OptionContract): OptionContract {
   if (!existing) return incoming;
+  if (incoming.updatedAt < existing.updatedAt - 1000) return existing; // stale tick guard
   const incPri = SOURCE_PRIORITY[incoming.source];
   const exPri = SOURCE_PRIORITY[existing.source];
   // WS partial tick updates LTP/OI/Volume while preserving API greeks/IV/warnings

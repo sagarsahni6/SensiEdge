@@ -225,7 +225,7 @@ export function AutoSuggestView() {
               <div>
                 <div className="dim">Auto Size</div>
                 <strong>{sz.recommendedLots}L</strong>
-                <span className="dim"> (RoR {sz.riskOfRuinPct.toFixed(0)}%)</span>
+                {sz.riskOfRuinPct !== null && <span className="dim"> (RoR {sz.riskOfRuinPct.toFixed(0)}%)</span>}
               </div>
             </div>
 

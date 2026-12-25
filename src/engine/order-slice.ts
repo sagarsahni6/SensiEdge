@@ -14,6 +14,8 @@ export interface OrderSlice {
 }
 
 export interface FreezeSliceSummary {
+  /** True when a single lot already exceeds the freeze limit (unorderable as-is). */
+  exceedsFreezeLimit?: boolean;
   totalLots: number;
   totalQty: number;
   freezeQtyLimit: number | null;
@@ -43,7 +45,18 @@ export function sliceOrderByFreezeQty(
   lotSize: number,
   freezeMap: Record<string, number> = DEFAULT_FREEZE_QTY_MAP,
 ): FreezeSliceSummary {
-  const safeLots = Math.max(1, Math.round(lots));
+  const safeLots = Math.max(0, Math.round(lots));
+  if (safeLots === 0) {
+    return {
+      totalLots: 0,
+      totalQty: 0,
+      freezeQtyLimit: getFreezeQtyForSymbol(underlying, freezeMap),
+      maxLotsPerSlice: 0,
+      requiresSplit: false,
+      slices: [],
+      label: '0L (0)',
+    };
+  }
   const safeLotSize = Math.max(1, Math.round(lotSize));
   const totalQty = safeLots * safeLotSize;
   const limit = getFreezeQtyForSymbol(underlying, freezeMap);
@@ -56,7 +69,20 @@ export function sliceOrderByFreezeQty(
       maxLotsPerSlice: safeLots,
       requiresSplit: false,
       slices: [{ lots: safeLots, qty: totalQty }],
-      label: `${safeLots}L (${totalQty})`,
+      label: limit ? `${safeLots}L (${totalQty})` : `${safeLots}L (${totalQty}, freeze limit unknown)`,
+    };
+  }
+  if (safeLotSize > limit) {
+    // A single lot breaches the freeze limit: flag, never silently pass.
+    return {
+      exceedsFreezeLimit: true,
+      totalLots: safeLots,
+      totalQty,
+      freezeQtyLimit: limit,
+      maxLotsPerSlice: 0,
+      requiresSplit: true,
+      slices: [],
+      label: `${safeLots}L (${totalQty}) EXCEEDS freeze limit ${limit}`,
     };
   }
 

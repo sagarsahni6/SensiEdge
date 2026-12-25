@@ -24,8 +24,8 @@ export interface PositionSizingResult {
   isUndefinedRiskStress: boolean;
   exceedsOneLotRisk: boolean;
   exceedsOneLotMargin: boolean;
-  kellyPct: number; // conservative fractional Kelly allocation %
-  riskOfRuinPct: number; // estimated % chance of 50% drawdown under negative-run stress
+  kellyPct: number | null; // null: not computed (binary Kelly on RN POP was fabricated precision)
+  riskOfRuinPct: number | null; // null: not computed (no calibrated outcome distribution yet)
   freezeSlices: FreezeSliceSummary[];
   warnings: string[];
 }
@@ -69,30 +69,14 @@ export function computePositionSizing(
     warnings.push(`1 lot margin (₹${Math.round(perLotMarginInr).toLocaleString('en-IN')}) exceeds ${cfg.maxMarginUtilPct}% allocation cap.`);
   }
 
-  // Always lock recommended strategy size to 1 lot only (base unit)
-  const recommendedLots = 1;
-
-  // Fractional Kelly %: f* = p - (1-p)/b, where b = reward/risk
-  const p = Math.max(0.01, Math.min(0.99, analytics.popPct / 100));
-  const q = 1 - p;
-  const b = analytics.riskReward && analytics.riskReward > 0 ? analytics.riskReward : analytics.isUnlimitedProfit ? 2.0 : 0.5;
-  const rawKelly = p - q / Math.max(0.1, b);
-  const kellyPct = Math.max(0, Math.min(25, rawKelly * cfg.kellyFraction * 100));
-
-  // Simple Risk-of-Ruin estimate based on edge per trade & fraction risked (50% drawdown barrier)
-  const riskFrac = Math.max(0.002, Math.min(0.5, (perLotRiskInr * recommendedLots) / capital));
-  const edge = p * Math.min(b, 5) - q;
-  let riskOfRuinPct = 100;
-  if (edge > 0) {
-    const unitsToRuin = Math.max(1, 0.5 / riskFrac);
-    const ratio = (1 - Math.min(0.95, edge / Math.max(1, b))) / (1 + Math.min(0.95, edge / Math.max(1, b)));
-    riskOfRuinPct = Math.max(0, Math.min(100, Math.pow(ratio, unitsToRuin) * 100));
-  } else if (rawKelly <= 0) {
-    riskOfRuinPct = Math.min(99, 35 + Math.abs(rawKelly) * 60);
+  // 1-lot lock, but recommend 0 (NO-TRADE) when even 1 lot breaches caps.
+  const recommendedLots = exceedsOneLotRisk || exceedsOneLotMargin ? 0 : 1;
+  if (recommendedLots === 0) {
+    warnings.push('NO-TRADE: 1 lot breaches risk/margin caps — recommended size is 0 lots.');
   }
 
   const freezeSlices = legs.map((l) => {
-    const scaledLots = Math.max(1, Math.round((l.lots / baseLots) * recommendedLots));
+    const scaledLots = Math.round((l.lots / baseLots) * recommendedLots);
     return sliceOrderByFreezeQty(l.underlying, scaledLots, l.lotSize, freezeMap);
   });
 
@@ -105,8 +89,8 @@ export function computePositionSizing(
     isUndefinedRiskStress,
     exceedsOneLotRisk,
     exceedsOneLotMargin,
-    kellyPct: Math.round(kellyPct * 10) / 10,
-    riskOfRuinPct: Math.round(riskOfRuinPct * 10) / 10,
+    kellyPct: null,
+    riskOfRuinPct: null,
     freezeSlices,
     warnings,
   };

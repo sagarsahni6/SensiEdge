@@ -110,15 +110,21 @@ export function estimateStrategyMargin(
           const width = isCall ? Math.max(0, l.strike - s.strike) : Math.max(0, s.strike - l.strike);
           if (width > 0) {
             // Vertical credit/debit hedge: max spread width + small residual exposure buffer
-            netReq += matched * width + forwardRef * matched * cfg.spreadResidualBufferPct;
+            netReq += matched * width * (1 + cfg.spreadResidualBufferPct);
           } else {
             // Long leg is deeper ITM than short leg -> fully covered
             netReq += forwardRef * matched * cfg.spreadResidualBufferPct * 0.6;
           }
+        } else if (l.expiry < s.expiry) {
+          // Reverse calendar: hedge expires BEFORE the short — naked tail
+          // after near expiry, so no hedge benefit at all.
+          netReq += forwardRef * matched * (spanPct + elmPct);
         } else {
-          // Cross-expiry calendar/diagonal hedge discount
+          // Calendar/diagonal: hedge discount plus adverse strike width
+          // (diagonal width is real risk a pure calendar does not carry).
           const base = forwardRef * matched * (spanPct + elmPct);
-          netReq += base * (1 - cfg.calendarHedgeDiscount);
+          const width = isCall ? Math.max(0, l.strike - s.strike) : Math.max(0, s.strike - l.strike);
+          netReq += Math.min(base, base * (1 - cfg.calendarHedgeDiscount) + matched * width);
         }
         rem -= matched;
         l.qty -= matched;

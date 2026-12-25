@@ -78,21 +78,49 @@ function clamp(v: number, lo = 0, hi = 100): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function findZeroGammaFlip(gexPts: GexStrikePoint[]): number | null {
-  let cumulative = 0;
-  let prevStrike = 0;
-  let prevVal = 0;
-  for (let i = 0; i < gexPts.length; i++) {
-    const cur = gexPts[i];
-    cumulative += cur.netGex;
-    if (i > 0 && ((prevVal < 0 && cumulative > 0) || (prevVal > 0 && cumulative < 0))) {
-      const frac = Math.abs(prevVal) / (Math.abs(prevVal) + Math.abs(cumulative));
-      return Math.round(prevStrike + frac * (cur.strike - prevStrike));
+interface GexStrikeInput { strike: number; ceOi: number; peOi: number; ceIv: number; peIv: number }
+
+/**
+ * Zero-gamma flip: spot level where TOTAL dealer GEX (repriced at that spot,
+ * gamma recomputed per strike) crosses zero. Cumulative-by-strike GEX is a
+ * different quantity and must not be used as the flip.
+ */
+function findZeroGammaFlip(
+  inputs: GexStrikeInput[],
+  spot: number,
+  fwd: number,
+  tYears: number,
+  rate: number,
+  basis: PricingConfig['dayCountBasis'],
+): number | null {
+  const totalGexAt = (s: number): number => {
+    const f = s * (fwd / Math.max(1, spot));
+    let total = 0;
+    for (const inp of inputs) {
+      const gCe = priceBlack76(f, inp.strike, tYears, inp.ceIv, rate, 'CE', basis).gamma;
+      const gPe = priceBlack76(f, inp.strike, tYears, inp.peIv, rate, 'PE', basis).gamma;
+      total += (inp.ceOi * gCe - inp.peOi * gPe) * s * s * 0.01;
     }
-    prevStrike = cur.strike;
-    prevVal = cumulative;
+    return total;
+  };
+  const lo = spot * 0.95;
+  const hi = spot * 1.05;
+  const steps = 40;
+  let prevS = lo;
+  let prevV = totalGexAt(lo);
+  let best: number | null = null;
+  for (let i = 1; i <= steps; i++) {
+    const s = lo + ((hi - lo) * i) / steps;
+    const v = totalGexAt(s);
+    if ((prevV < 0 && v >= 0) || (prevV > 0 && v <= 0)) {
+      const frac = Math.abs(prevV) / (Math.abs(prevV) + Math.abs(v) || 1);
+      const flip = prevS + frac * (s - prevS);
+      if (best === null || Math.abs(flip - spot) < Math.abs(best - spot)) best = flip;
+    }
+    prevS = s;
+    prevV = v;
   }
-  return null;
+  return best === null ? null : Math.round(best);
 }
 
 /**
@@ -128,6 +156,7 @@ export function predictGammaBlast(
 
   // 1. Strike-by-strike GEX Profile & Peak Gamma Strike
   const gexByStrike: GexStrikePoint[] = [];
+  const gexInputs: GexStrikeInput[] = [];
   let netGexTotal = 0;
   let peakGammaStrike: number | null = null;
   let peakGammaOi = -1;
@@ -151,11 +180,13 @@ export function predictGammaBlast(
     sumCallOiChg += ce?.oiChange ?? 0;
     sumPutOiChg += pe?.oiChange ?? 0;
 
-    if (ceOi > maxCallOi) {
+    // Walls must be on the breakout side: call wall at/above spot,
+    // put wall at/below spot (max OI anywhere gives wrong-side triggers).
+    if (k >= spot && ceOi > maxCallOi) {
       maxCallOi = ceOi;
       callWallStrike = k;
     }
-    if (peOi > maxPutOi) {
+    if (k <= spot && peOi > maxPutOi) {
       maxPutOi = peOi;
       putWallStrike = k;
     }
@@ -173,6 +204,7 @@ export function predictGammaBlast(
     const netGex = callGex + putGex;
     const totalGammaOi = ceOi * ceGamma + peOi * peGamma;
 
+    gexInputs.push({ strike: k, ceOi, peOi, ceIv: ce?.iv ?? atmIv, peIv: pe?.iv ?? atmIv });
     if (Math.abs(k - spot) / spot <= 0.05) {
       gexByStrike.push({ strike: k, callGex, putGex, netGex, totalGammaOi });
       netGexTotal += netGex;
@@ -188,7 +220,7 @@ export function predictGammaBlast(
     }
   }
 
-  const zeroGammaLevel = findZeroGammaFlip(gexByStrike);
+  const zeroGammaLevel = findZeroGammaFlip(gexInputs, spot, fwd, tYears, pricing.riskFreeRate, pricing.dayCountBasis);
 
   // ATM straddle
   const atmStrike =
@@ -228,7 +260,10 @@ export function predictGammaBlast(
   }
 
   // Factor 3: Intraday OI Unwinding / Short-Covering Velocity (25%)
-  const hasSeries = snapshots.length >= 3;
+  const hasSeries =
+    snapshots.length >= 3 &&
+    snapshots[snapshots.length - 1].ts - snapshots[0].ts >= 10 * 60_000 &&
+    nowMs - snapshots[snapshots.length - 1].ts <= 15 * 60_000;
   let unwindScore = 40;
   let upSignal = 0;
   let downSignal = 0;
@@ -355,8 +390,9 @@ export function predictGammaBlast(
     upSignal >= downSignal + 1 ? 'UP' : downSignal >= upSignal + 1 ? 'DOWN' : 'TWO_SIDED';
 
   let phase: BlastPhase = 'DORMANT';
-  if (blastScore >= 76 && direction === 'UP' && distCallPct <= 0.15) phase = 'TRIGGERED_UP';
-  else if (blastScore >= 76 && direction === 'DOWN' && distPutPct <= 0.15) phase = 'TRIGGERED_DOWN';
+  // TRIGGERED requires a live series: snapshot-only data caps at PRIMED.
+  if (hasSeries && blastScore >= 76 && direction === 'UP' && distCallPct >= -0.15 && distCallPct <= 0.15) phase = 'TRIGGERED_UP';
+  else if (hasSeries && blastScore >= 76 && direction === 'DOWN' && distPutPct >= -0.15 && distPutPct <= 0.15) phase = 'TRIGGERED_DOWN';
   else if (blastScore >= 68) phase = 'PRIMED';
   else if (blastScore >= 50) phase = 'COILING';
 
@@ -504,7 +540,7 @@ export function predictGammaBlast(
     factors,
     suppressionNotes,
     gexByStrike,
-    suggestedBlastPlay: blastScore >= 45 ? pickPlay() : null,
+    suggestedBlastPlay: phase !== 'DORMANT' ? pickPlay() : null,
     generatedAt: nowMs,
   };
 }

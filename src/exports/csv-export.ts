@@ -2,8 +2,10 @@ import type { StrategyAnalytics, StrategyLeg } from '../types/strategy';
 import { DEFAULT_FREEZE_QTY_MAP, sliceOrderByFreezeQty } from '../engine/order-slice';
 
 function csvEscape(v: string | number | null | undefined): string {
-  const s = v === null || v === undefined ? '' : String(v);
-  if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  let s = v === null || v === undefined ? '' : String(v);
+  // Neutralise spreadsheet formula injection (=, +, -, @, tab/CR prefixes).
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }
 

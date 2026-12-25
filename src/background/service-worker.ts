@@ -84,6 +84,18 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendResponse) => {
   if (!rawMsg || typeof rawMsg !== 'object' || !('type' in rawMsg)) return false;
 
+  // Trust boundary: INGEST comes from content scripts in Sensibull tabs;
+  // every other command (builder, margin, snapshots, tabs) is privileged
+  // and must come from an extension page (side panel / dashboard), never
+  // from a web/file page context.
+  const fromExtensionPage = (sender.url ?? '').startsWith('chrome-extension://');
+  if (rawMsg.type === 'INGEST') {
+    if (!sender.tab?.id) return false;
+  } else if (!fromExtensionPage) {
+    sendResponse({ ok: false, error: 'Command rejected: not from an extension page.' } satisfies RuntimeResponse);
+    return false;
+  }
+
   if (rawMsg.type === 'INGEST') {
     const tabId = sender.tab?.id ?? -1;
     const updated = hub.ingest(tabId, rawMsg);

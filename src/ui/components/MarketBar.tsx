@@ -28,14 +28,15 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
       );
     }
     const isDom = src.lastSource === 'DOM';
+    const stale = Date.now() - src.lastUpdatedAt > 30_000;
     return (
       <span
         key={label}
-        className={`source-pill ${isDom ? 'dom' : 'online'}`}
-        title={`${src.page} (${src.lastSource}) • updated ${fmtAge(src.lastUpdatedAt)} ago`}
-        aria-label={`${label} connected via ${src.lastSource}`}
+        className={`source-pill ${isDom || stale ? 'dom' : 'online'}`}
+        title={`${src.page} (${src.lastSource}) • updated ${fmtAge(src.lastUpdatedAt)} ago${stale ? ' • STALE' : ''}`}
+        aria-label={`${label} ${stale ? 'stale' : 'connected'} via ${src.lastSource}`}
       >
-        {label} {src.lastSource}
+        {label} {src.lastSource}{stale ? ' stale' : ''}
       </span>
     );
   };

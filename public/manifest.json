@@ -23,7 +23,7 @@
     "service_worker": "service-worker.js",
     "type": "module"
   },
-  "permissions": ["sidePanel", "storage", "tabs", "scripting"],
+  "permissions": ["sidePanel", "storage", "tabs"],
   "host_permissions": [
     "https://web.sensibull.com/*",
     "https://oxide.sensibull.com/*",

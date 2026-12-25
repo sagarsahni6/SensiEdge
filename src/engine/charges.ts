@@ -52,6 +52,7 @@ export function calculateStrategyCharges(
   legs: StrategyLeg[],
   cfg: ChargesConfig = DEFAULT_CHARGES_CONFIG,
   exitPrices?: number[],
+  spotRef?: number,
 ): ChargesBreakdown {
   let buyEntry = 0;
   let sellEntry = 0;
@@ -74,8 +75,19 @@ export function calculateStrategyCharges(
   });
 
   const orderCount = legs.length;
+  // Exercise STT estimate: intrinsic value of long legs ITM at current spot
+  // (exact amount depends on settlement spot; this wires the toggle to a
+  // real, labelled estimate instead of dead wiring).
+  let exerciseIntrinsic = 0;
+  if (cfg.includeExerciseStt && spotRef && spotRef > 0) {
+    for (const leg of legs) {
+      if (leg.action !== 'BUY') continue;
+      const intrinsic = leg.optionType === 'CE' ? Math.max(0, spotRef - leg.strike) : Math.max(0, leg.strike - spotRef);
+      exerciseIntrinsic += intrinsic * leg.lots * leg.lotSize;
+    }
+  }
   const entry = computeSideCharges(buyEntry, sellEntry, orderCount, cfg);
-  const exit = computeSideCharges(buyExit, sellExit, orderCount, cfg);
+  const exit = computeSideCharges(buyExit, sellExit, orderCount, cfg, exerciseIntrinsic);
 
   const roundTripTotal = entry.total + exit.total;
   const active = cfg.includeRoundTrip
