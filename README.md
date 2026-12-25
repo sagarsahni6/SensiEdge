@@ -8,14 +8,20 @@
   - Passive `MAIN`-world tap for `fetch`, `XHR`, and `wss://wsrelay.sensibull.com` JSON feeds (`live_derivative_prices`, `instrument_metacache`, `instrument_metacache_addon`, `get_expiries`, `oi_graphs`, `blocked_strikes`, `calculate_margin_v3`).
   - Resilient semantic DOM fallback parsers (no reliance on hashed `styled-components` classes) for Option Chain, Live Options Charts, Open Interest Charts, Builder, Positions, and FII/DII pages.
 - **Auto-Suggest Best Index / Stock & Strategy Advisor (`Auto`)**
-  - Evaluates `5` major indices (`NIFTY`, `BANKNIFTY`, `FINNIFTY`, `MIDCPNIFTY`, `SENSEX`) + `25` editable liquid NSE F&O stocks across 4 edge archetypes (`HIGH_IV_SELLING`, `LOW_IV_CALENDAR`, `DIRECTIONAL_BREAKOUT`, `EXPIRY_PIN`).
+  - Evaluates `6` major indices (`NIFTY`, `BANKNIFTY`, `FINNIFTY`, `MIDCPNIFTY`, `SENSEX`, `BANKEX`) + `50` editable liquid NSE F&O stocks across 4 edge archetypes (`HIGH_IV_SELLING`, `LOW_IV_CALENDAR`, `DIRECTIONAL_BREAKOUT`, `EXPIRY_PIN`).
   - Produces **Top Pick + 3 Profiles** (`Best Overall`, `High-POP Conservative`, `Max-ROM Aggressive`, `Low-IV / Hedge`) with plain-English **Why This Trade?** thesis, strategy-aware Exit/Roll Plans, Event Risk Guard, and a **`NO-TRADE`** safety gate (`< 55/100`).
 - **Gamma Blast Predictor & GEX Engine (`Blast`)**
   - Strike-by-strike **Gamma Exposure (GEX)** chart + **Zero-Gamma Flip** level & **Peak Gamma Strike**.
   - 6-factor weighted ensemble (GEX/Flip, DTE/Straddle Coil, IndexedDB `5m/15m` OI unwinding velocity, Wall proximity, Vol/OI & IV surge, Range compression) with anti-false-positive suppression filters.
   - Logs `PRIMED` / `TRIGGERED` signals locally in IndexedDB to track empirical hit-rate across real expiry sessions.
-- **Polite Multi-Symbol Universe Scanner (`Universe`)**
-  - User-triggered sequential scan (`~500ms/symbol`) with progress bar, cancel button, and `5m` cache.
+- **Polite Multi-Symbol Universe Scanner (`Universe`) + Global Top 5**
+  - Sequential scan (`~500ms/symbol`, time estimate, progress, cancel, `5m` cache, skipped-symbol reasons) plus optional **Rolling Live** cycle (~60s, cache-respecting).
+  - **Global Top 5 strategies across all indices + stocks**, normalised by EV/margin, POP, spread quality and max loss % of capital; stale or opportunity `<55` symbols are excluded with visible reasons (NO-TRADE, no forced pick).
+- **Profit Core (Bundle A)**
+  - **Executable bid/ask pricing** when Sensibull provides it (BUY at ask / SELL at bid, mid reference, slippage in EV, spread/quote-age filters, limit-price suggestions, basket credit-quality grade); otherwise legs are honestly labelled **LTP-priced** — spreads are never fabricated.
+  - **Freshness & identity gate**: stale chain (>30s default, configurable) or cross-symbol/expiry fusion = NO-TRADE with reason. **LIVE/STALE badge** with data age; real-time = Sensibull feed latency via open tabs (broadcast throttled 1s, ranking recomputes on material ticks), not a direct exchange feed. Tabs closed/feed stopped = STALE + NO-TRADE, never old numbers as live.
+  - **Expectancy Journal & Calibration** (`Analytics → Journal`): recommendations logged locally (IndexedDB), close with realised P&L, expectancy by family/regime/score/POP, predicted-vs-realised POP; families demoted only after ≥30 closed negative-expectancy trades.
+  - **Target-Spec Solver** (`Strategies → Target Solver`): capital, max loss % / target profit % **of capital**, POP floor → defined-risk structures meeting spec, Pareto frontier, closest feasible with POP cost stated.
 - **Institutional Black-76 Pricing & Strategy Engine**
   - Forward-referenced **Black-76** pricing, Newton-Raphson + bisection IV solver, `15:30 IST` expiry anchoring, Calendar (`365d`) vs Trading (`252d`) DTE.
   - 1st + Higher-Order Greeks (**Δ, Γ, Θ, ν, ρ, Vanna, Charm, Vomma, Speed**) and interactive **Greek Curves vs Spot**.
@@ -27,10 +33,33 @@
 - **Native Sensibull Strategy Builder Bridge & Exports**
   - One-click **Open in Sensibull Builder** resolving exact `SQ()`/`RRe()` metacache tokens and creating a native `?builder_redirect_id=...` URL (with lot-unit quantity handling).
   - Exports: Generic Strategy CSV, Freeze-Sliced Zerodha Basket CSV, validated `sensiedge-v1` JSON export/import, and formatted Clipboard Trade Ticket.
-- **Dual Responsive UI (OLED Dark & Light Themes)**
+- **Responsive Light-Theme UI** (dark theme removed; side panel, dashboard, Sensibull-page dock and charts are light-only, with first-run checklist: Open 3 Tabs → LIVE check → Scan → Global Top 5)
   - One-click **`3 Tabs`** launcher button in the top bar (and **`Open All 3 Tabs`** empty-state button) that opens Option Chain, Live Options Charts, and Open Interest Charts for your active symbol while skipping already-open tabs.
+  - **Auto-open important pages** (`Settings → Auto-Open Important Pages`, default **When needed**): missing Option Chain / Live Charts / OI pages for the active symbol open automatically in **background tabs** (no focus steal, symbol-aware, no duplicates) on panel load, Scan/Auto/Top 5, Refresh, and symbol change; optional **On Chrome startup + when needed** mode, per-page toggles, optional pinning, and contextual **Positions** for Exit & Risk (default off, parser-supported `/positions` route — verify once in your Chrome). Closing an auto-opened page suppresses reopening for ~5 minutes; **Open missing now** overrides. Stale open pages are resynced instead of duplicated. **Builder is never auto-opened** — it remains explicit and gated. No new permissions.
   - **Chrome Side Panel** with 2-tier 5-group dock (`Discover`, `Strategies`, `Build`, `Analytics`, `Settings`) — zero horizontal scrolling.
   - **Pop-out Dashboard Tab** with 3-column layout, **Option Chain Explorer** (`B`/`S` add to Builder, OI bars, `BLK` badges), **Compare View** (2–4 overlaid strategies), **Time-Decay & IV Scrubbing Sliders**, **Playbooks** (5 built-in + custom), **Custom Builder & Leg-Rolling Simulator**, and **IndexedDB Intraday Trend Charts**.
+
+- **Exit & Risk (Bundle B)**
+  - **Live exit manager** (`Analytics → Exit & Risk`): captured positions MTM at executable exit prices, Greeks/margin, TP (50% credit / 80% debit), SL (1× credit / 45% debit), delta, short-strike-touch and time-exit rules with Chrome notifications. Entry prices are often not captured from the Positions tab — MTM then shows **unavailable**, never invented.
+  - **Roll simulator** now mark-to-market (close at executable prices + reopen, incl. charges) with **roll vs close vs hold** verdict.
+  - **Portfolio risk heat & daily kill switch**: aggregate Greeks/margin, index delta-notional, gap+IV shock worst case; daily-loss / max-positions / drawdown-ladder (half size at half stop) NO-TRADE gates wired into Auto.
+  - **Scenario stress lab**: spot ±1/2/3%, IV ±3/5, gap and IV-crush P&L with margin-headroom / margin-call-zone labelling.
+- **Floating action dock (over Sensibull pages + in extension UI)**
+  - Draggable, collapsible dock injected **over Sensibull pages** (isolated world + Shadow DOM, duplicate-injection guard, survives SPA navigation, position/collapsed persisted in `chrome.storage.local`) and mirrored in side panel/dashboard.
+  - LIVE/STALE + data-age status pill with NO-TRADE/Top-pick state from real extension state only (UNAVAILABLE when unknown — never fabricated).
+  - Actions: side panel, dashboard, Scan Universe with live progress + cancel, Top 5, Refresh/Resync, Open 3 Tabs, Open Missing (auto-open), Builder (**only** when a strategy is selected and freshness/NO-TRADE/kill-switch gates pass, else disabled with reason), Pause/Resume alerts, Settings. Page `postMessage` is never trusted; the service worker validates sender host, action and builder legs. No credentials, no orders, no third-party egress.
+
+- **Edge Scanner (Bundle C)** (`Discover → Edge Scanner`)
+  - **Mispricing scanner**: ATM IV vs realised vol from recorded snapshots (≥8 needed, else labelled unavailable), IVP, put/call skew rich-cheap, term-structure calendar edge, put-call parity basis alerts (LTP-noise warning); ranked by vol edge.
+  - **Event & IV-crush playbook**: expiry-aware event guard (user-maintained flags), expected move vs straddle, heuristic IV-crush estimate, pre-event calendar/diagonal guidance, naked short vol blocked on HIGH events.
+  - **Regime engine + snapshot replay**: trend/range/vol-expansion/crush classification mapped to allowed/blocked families; walk-forward replay over recorded summary snapshots (not full chains — no backtest P&L claimed).
+  - **0DTE module**: entry window 09:20–14:30 IST, flat-by 15:15, pin strike + heuristic pin probability, theta clock.
+  - **Relative value**: index-vs-index IV spreads, stock-vs-index IV with snapshot-estimated beta hedge (unavailable labelled when <12 aligned snapshots).
+
+- **Tier 3 — Execution, Alerts, Backtest**
+  - **Basket execution plan** (Payoff view): buy wings first, per-leg limit prices, freeze-slice order count with sliced brokerage in charges, exact-margin identity + 30s TTL check.
+  - **Smart alerts**: Chrome notifications for wall break, IV spike, stale feed, gamma TRIGGERED and position TP/SL (deduped, pause-aware). Telegram intentionally skipped — a bot token in extension storage adds third-party egress and breaks the local-only promise.
+  - **Historical CSV backtest** (`Analytics → Backtest`): strict `date,symbol,spot,atm_iv_pct,straddle` import, defined-risk families with charges + slippage, monthly walk-forward, limitations stated in the report.
 
 ## Install in Chrome (Load Unpacked)
 
@@ -43,12 +72,12 @@
    ```
 2. Open `chrome://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and select the `dist/` folder.
-4. Open the **SensiEdge** toolbar icon and click **`3 Tabs`** (or **`Open All 3 Tabs`**) to launch your Sensibull workspace.
+4. Open the **SensiEdge** toolbar icon — important Sensibull pages auto-open in background tabs when needed (default), or click **`3 Tabs`** / **`Open missing now`** yourself.
 
 ## Usage Guide (For Best Results)
 
 ### 1. Best Tab Setup
-Click **`3 Tabs`** in the top bar to open all three core Sensibull pages (skipping any already open):
+SensiEdge auto-opens missing core pages in background tabs when needed (Settings → Auto-Open; turn it Off there if you prefer manual control). Click **`3 Tabs`** any time to force the same deduped check for all three core Sensibull pages (skipping any already open for the active symbol):
 1. **Option Chain** (`web.sensibull.com/option-chain`) — core prices, IV, Greeks, OI.
 2. **Live Options Charts** (`web.sensibull.com/live-options-charts`) — live **PCR**, **IVP**, **Max Pain**, **INDIAVIX**, **Futures OI**, and **ATM Straddle**.
 3. **Open Interest Charts** (`web.sensibull.com/open-interest/oi-change-vs-strike`) — intraday Call/Put OI change totals.

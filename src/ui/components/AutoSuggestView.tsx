@@ -5,6 +5,9 @@ import { buildAutoSuggestReport, type StrategyRecommendation } from '../../engin
 import { openInSensibullBuilder } from '../../exports/builder-bridge';
 import type { IntradaySnapshotRow } from '../../types/market';
 import { fmtInr } from '../utils/format';
+import { entryFromRecommendation, type JournalEntry } from '../../engine/journal';
+import { killSwitchGate } from '../../engine/risk-heat';
+import { ensurePages } from '../auto-open-client';
 
 export function AutoSuggestView() {
   const hub = useAppStore((s) => s.hub);
@@ -25,9 +28,21 @@ export function AutoSuggestView() {
   const [evDate, setEvDate] = useState(new Date().toISOString().slice(0, 10));
   const [evSeverity, setEvSeverity] = useState<'HIGH' | 'MEDIUM'>('HIGH');
   const [snapMap, setSnapMap] = useState<Record<string, IntradaySnapshotRow[]>>({});
+  const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
+  useEffect(() => {
+    chrome.runtime?.sendMessage?.({ type: 'GET_JOURNAL', limit: 500 }, (resp) => {
+      if (resp?.ok && Array.isArray(resp.journalEntries)) setJournalEntries(resp.journalEntries);
+    });
+  }, []);
 
   const market = getActiveMarket(hub);
   const symbol = market?.underlying;
+
+  // Auto/Top-5 trigger: ensure important pages when no brief can be built.
+  const hubLoaded = hub ? Object.keys(hub.underlyings).length : 0;
+  useEffect(() => {
+    if (hubLoaded === 0) void ensurePages({ trigger: 'auto' });
+  }, [hubLoaded]);
 
   useEffect(() => {
     if (!symbol) return;
@@ -43,7 +58,12 @@ export function AutoSuggestView() {
     return buildAutoSuggestReport(
       hub.underlyings,
       hub.activeUnderlying,
-      filters,
+      {
+        ...filters,
+        freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec,
+        maxSpreadPct: settings.profit.maxSpreadPct,
+        maxQuoteAgeSec: settings.profit.maxQuoteAgeSec,
+      },
       settings.pricing,
       settings.charges,
       settings.margin,
@@ -51,8 +71,31 @@ export function AutoSuggestView() {
       watchlist.eventFlags,
       snapMap,
       settings.freezeQtyMap,
+      Date.now(),
+      journalEntries,
+      killSwitchGate(
+        { capital: 0, dailyPnl: 0, openPositions: 0, drawdownPct: 0, manuallyPaused: settings.profit.alertsPaused },
+        settings.profit,
+      ),
     );
-  }, [hub, filters, settings, sizingConfig, watchlist.eventFlags, snapMap]);
+  }, [hub, filters, settings, sizingConfig, watchlist.eventFlags, snapMap, journalEntries]);
+
+  // Log recommendations to expectancy journal (server dedupes by daily key).
+  useEffect(() => {
+    if (!report || report.verdict === 'NO_TRADE' || report.recommendations.length === 0 || !report.opportunity) return;
+    const entries = report.recommendations.map((rec) =>
+      entryFromRecommendation({
+        symbol: report.focusedSymbol,
+        strategy: rec.strategy,
+        profile: rec.profile,
+        regime: report.opportunity?.archetype ?? 'UNKNOWN',
+        ivp: report.opportunity?.ivp ?? null,
+        spot: report.opportunity?.spot ?? 0,
+        ts: report.generatedAt,
+      }),
+    );
+    chrome.runtime?.sendMessage?.({ type: 'LOG_JOURNAL', entries });
+  }, [report]);
 
   if (!report || !report.opportunity) {
     return (
@@ -62,9 +105,17 @@ export function AutoSuggestView() {
         <div className="dim" style={{ fontSize: 11 }}>
           Open a Sensibull Option Chain tab or scan indices and stocks to surface top setups.
         </div>
-        <button className="btn btn-primary" onClick={() => setActiveTab('universe')}>
-          Open Universe Scanner
-        </button>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+          <button className="btn btn-primary" onClick={() => {
+            void ensurePages({ trigger: 'scan', waitForLiveMs: 15_000, toast: true });
+            setActiveTab('universe');
+          }}>
+            Open Universe Scanner
+          </button>
+          <button className="btn" onClick={() => void ensurePages({ trigger: 'manual', manual: true, toast: true })}>
+            Open missing now
+          </button>
+        </div>
       </div>
     );
   }
@@ -159,7 +210,10 @@ export function AutoSuggestView() {
         )}
 
         <div style={{ display: 'flex', gap: 5, marginTop: 8, flexWrap: 'wrap' }}>
-          <button className="btn btn-xs btn-primary" onClick={() => setActiveTab('universe')}>
+          <button className="btn btn-xs btn-primary" onClick={() => {
+            void ensurePages({ trigger: 'scan', underlying: report.focusedSymbol });
+            setActiveTab('universe');
+          }}>
             Scan Indices &amp; Stocks
           </button>
           <button className="btn btn-xs" onClick={() => setActiveTab('blast')}>
@@ -229,6 +283,9 @@ export function AutoSuggestView() {
               </div>
             </div>
 
+            {a.execution && (
+              <div className="dim" style={{ fontSize: 9.5 }}>Execution: {a.execution.label}</div>
+            )}
             <ul className="thesis-list">
               {rec.thesis.map((b, i) => (
                 <li key={i}>{b}</li>

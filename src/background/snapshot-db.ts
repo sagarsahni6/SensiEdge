@@ -1,6 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type { IntradaySnapshotRow, SnapshotDeltaWindow, UnderlyingMarketState } from '../types/market';
 import type { BlastSignalLogRow } from '../engine/gamma-blast';
+import type { JournalEntry, JournalOutcome } from '../engine/journal';
 
 const MAX_ROWS_PER_SYMBOL = 5000;
 const RETENTION_MS = 4 * 86400_000; // ~4 calendar days (~3 trading sessions)
@@ -9,6 +10,7 @@ const MIN_CAPTURE_INTERVAL_MS = 60_000;
 class SensiEdgeDatabase extends Dexie {
   snapshots!: Table<IntradaySnapshotRow, number>;
   blastSignals!: Table<BlastSignalLogRow, number>;
+  journal!: Table<JournalEntry, number>;
 
   constructor() {
     super('sensiedge_db');
@@ -18,6 +20,11 @@ class SensiEdgeDatabase extends Dexie {
     this.version(2).stores({
       snapshots: '++id, [underlying+ts], underlying, ts',
       blastSignals: '++id, [underlying+ts], underlying, ts, evaluated',
+    });
+    this.version(3).stores({
+      snapshots: '++id, [underlying+ts], underlying, ts',
+      blastSignals: '++id, [underlying+ts], underlying, ts, evaluated',
+      journal: '++id, &key, symbol, family, ts, outcome',
     });
   }
 }
@@ -271,4 +278,35 @@ export async function computeDeltas(underlying: string): Promise<SnapshotDeltaWi
           : undefined,
     };
   });
+}
+
+export async function logJournalEntries(entries: JournalEntry[]): Promise<number> {
+  let saved = 0;
+  for (const e of entries) {
+    const existing = await db.journal.where('key').equals(e.key).first();
+    if (existing) continue;
+    await db.journal.add({ ...e, outcome: 'OPEN' });
+    saved += 1;
+  }
+  return saved;
+}
+
+export async function getJournalEntries(limit = 500): Promise<JournalEntry[]> {
+  const all = await db.journal.orderBy('ts').toArray();
+  return all.slice(-limit);
+}
+
+export async function closeJournalEntry(
+  id: number,
+  realisedPnl: number,
+  outcome: Exclude<JournalOutcome, 'OPEN'>,
+  exitSpot?: number,
+): Promise<boolean> {
+  const n = await db.journal.update(id, {
+    outcome,
+    realisedPnl: Math.round(realisedPnl),
+    closedTs: Date.now(),
+    exitSpot,
+  });
+  return n > 0;
 }

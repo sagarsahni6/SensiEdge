@@ -8,6 +8,7 @@ import type {
 } from '../../types/market';
 import type { BridgeIngestEvent, TapMessageKind } from '../../types/messages';
 import { formatShortExpiry, guessLotSize, normalizeSymbol } from './utils';
+import { extractBidAsk } from '../../engine/executable-pricing';
 
 interface RawGreeksWithIv {
   delta?: number;
@@ -239,6 +240,7 @@ export function normalizeTapMessage(
         const oi = Number(raw.oi ?? 0);
         const oiChange = Number(raw.oi_change ?? 0);
         const prevOi = oi - oiChange;
+        const ba = extractBidAsk(raw);
         const contract: OptionContract = {
           token: token > 0 ? token : undefined,
           tradingsymbol: meta?.tradingsymbol ?? raw.tradingsymbol,
@@ -252,6 +254,11 @@ export function normalizeTapMessage(
           multiplier: meta?.multiplier ?? 1,
           tickSize: meta?.tickSize ?? 0.05,
           ltp: Number(raw.last_price ?? raw.ltp ?? 0),
+          bid: ba.bid,
+          ask: ba.ask,
+          bidQty: ba.bidQty,
+          askQty: ba.askQty,
+          quoteUpdatedAt: ba.bid !== null ? ts : undefined,
           ltpChange: raw.ltp_change ?? null,
           oi,
           oiChange,
@@ -465,6 +472,7 @@ export function normalizeTapMessage(
       const ltp = Number(rec.last_price ?? rec.ltp ?? NaN);
       if (!Number.isFinite(ltp) || ltp < 0) continue;
       inferredSymbol = meta.underlying;
+      const ba = extractBidAsk(rec);
       partialContracts.push({
         token,
         tradingsymbol: meta.tradingsymbol,
@@ -478,6 +486,11 @@ export function normalizeTapMessage(
         multiplier: meta.multiplier,
         tickSize: meta.tickSize,
         ltp,
+        bid: ba.bid,
+        ask: ba.ask,
+        bidQty: ba.bidQty,
+        askQty: ba.askQty,
+        quoteUpdatedAt: ba.bid !== null ? ts : undefined,
         ltpChange: typeof rec.change === 'number' ? rec.change : null,
         oi: Number(rec.oi ?? 0),
         oiChange: Number(rec.oi_change ?? 0),

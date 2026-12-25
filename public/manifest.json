@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "SensiEdge — Sensibull Strategy Generator & Calculator",
+  "name": "SensiEdge \u2014 Sensibull Strategy Generator & Calculator",
   "version": "1.0.0",
   "description": "Multi-tab Sensibull option chain, OI, PCR, IVP & Max Pain strategy generator with Black-76 pricing, Greeks, 2026 NSE charges, and adjustment simulator.",
   "icons": {
@@ -23,7 +23,12 @@
     "service_worker": "service-worker.js",
     "type": "module"
   },
-  "permissions": ["sidePanel", "storage", "tabs"],
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "tabs",
+    "notifications"
+  ],
   "host_permissions": [
     "https://web.sensibull.com/*",
     "https://oxide.sensibull.com/*",
@@ -42,7 +47,9 @@
         "https://sensibull.upstox.com/*",
         "https://sensibull.icicidirect.com/*"
       ],
-      "js": ["main-tap.js"],
+      "js": [
+        "main-tap.js"
+      ],
       "world": "MAIN",
       "run_at": "document_start"
     },
@@ -55,7 +62,23 @@
         "https://sensibull.icicidirect.com/*",
         "file:///*Sensibull*.html"
       ],
-      "js": ["bridge.js"],
+      "js": [
+        "bridge.js"
+      ],
+      "world": "ISOLATED",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://web.sensibull.com/*",
+        "https://sensibull.zerodha.com/*",
+        "https://sensibull.angelbroking.com/*",
+        "https://sensibull.upstox.com/*",
+        "https://sensibull.icicidirect.com/*"
+      ],
+      "js": [
+        "overlay.js"
+      ],
       "world": "ISOLATED",
       "run_at": "document_idle"
     }

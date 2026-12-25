@@ -14,6 +14,9 @@ import type {
 } from './market';
 import type { BuilderCapturedLeg } from './market';
 import type { BlastSignalLogRow } from '../engine/gamma-blast';
+import type { JournalEntry, JournalOutcome } from '../engine/journal';
+import type { OverlayAction } from '../engine/overlay-gate';
+import type { AutoOpenStatus, AutoOpenTrigger } from '../engine/auto-open';
 
 export type TapMessageKind =
   | 'live_derivative_prices'
@@ -96,13 +99,28 @@ export type RuntimeRequest =
   | { type: 'GET_BLAST_SIGNALS'; underlying?: string; limit?: number }
   | { type: 'SEND_TO_BUILDER'; underlying: string; legs: BuilderRequestLeg[] }
   | { type: 'OPEN_SENSIBULL_SUITE'; underlying?: string }
-  | { type: 'OPEN_DASHBOARD' };
+  | {
+      type: 'ENSURE_SENSIBULL_PAGES';
+      underlying?: string;
+      trigger: AutoOpenTrigger;
+      manual?: boolean;
+      manualScope?: 'configured' | 'core-suite';
+      includePositions?: boolean;
+      waitForLiveMs?: number;
+    }
+  | { type: 'GET_AUTO_OPEN_STATUS'; underlying?: string }
+  | { type: 'LOG_JOURNAL'; entries: JournalEntry[] }
+  | { type: 'GET_JOURNAL'; limit?: number }
+  | { type: 'CLOSE_JOURNAL'; id: number; realisedPnl: number; outcome: Exclude<JournalOutcome, 'OPEN'>; exitSpot?: number }
+  | { type: 'OPEN_DASHBOARD' }
+  | { type: 'OVERLAY_STATUS' }
+  | { type: 'OVERLAY_ACTION'; action: OverlayAction };
 
 export type RuntimeResponse =
   | { ok: true; state?: HubStateSnapshot }
   | { ok: true; snapshots?: IntradaySnapshotRow[]; deltas?: SnapshotDeltaWindow[] }
   | { ok: true; blastRows?: BlastSignalLogRow[]; evaluatedCount?: number; hits?: number; hitRatePct?: number | null }
-  | { ok: true; fetched?: boolean; url?: string; message?: string; margin?: ExactMarginResult; blockedStrikes?: string[] }
+  | { ok: true; fetched?: boolean; url?: string; message?: string; margin?: ExactMarginResult; blockedStrikes?: string[]; journalEntries?: JournalEntry[]; saved?: number; overlay?: Record<string, unknown>; autoOpen?: AutoOpenStatus }
   | { ok: false; error: string; fallbackUrl?: string };
 
 export interface PortBroadcastMessage {

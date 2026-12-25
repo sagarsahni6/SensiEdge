@@ -1,6 +1,9 @@
-import { DownloadCloud, ExternalLink, LayoutGrid, Moon, RefreshCw, Sun } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { DownloadCloud, ExternalLink, LayoutGrid, RefreshCw } from 'lucide-react';
+import { liveStatus } from '../../engine/realtime';
 import { getActiveMarket, useAppStore } from '../../store/useAppStore';
 import { fmtAge, fmtPrice } from '../utils/format';
+import { autoOpenSummary, ensurePages } from '../auto-open-client';
 
 interface MarketBarProps {
   isDashboard: boolean;
@@ -10,9 +13,15 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
   const hub = useAppStore((s) => s.hub);
   const settings = useAppStore((s) => s.settings);
   const setActiveUnderlying = useAppStore((s) => s.setActiveUnderlying);
-  const updateSettings = useAppStore((s) => s.updateSettings);
   const setToast = useAppStore((s) => s.setToast);
+  const autoOpenStatus = useAppStore((s) => s.autoOpenStatus);
   const market = getActiveMarket(hub);
+  const [nowMs, setNowMs] = useState(Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const live = liveStatus(market, nowMs, settings.profit.freshnessMaxAgeSec);
 
   const symbols = hub ? Object.keys(hub.underlyings).sort() : [];
   const primaryExp = market?.selectedExpiry ?? (market ? Object.keys(market.chains).sort()[0] : null);
@@ -52,10 +61,17 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
     );
   };
 
-  const handleResync = () => {
+  const handleResync = async () => {
+    const ensured = await ensurePages({ trigger: 'refresh', underlying: market?.underlying });
     chrome.runtime.sendMessage({ type: 'GET_STATE' }, (resp) => {
       if (resp?.ok && resp.state) useAppStore.getState().setHub(resp.state);
-      setToast('Refreshed snapshots from open Sensibull tabs.');
+      setToast(ensured?.message ?? 'Refreshed snapshots from open Sensibull tabs.');
+    });
+  };
+
+  const handleOpenMissing = () => {
+    void ensurePages({
+      trigger: 'manual', manual: true, underlying: market?.underlying ?? 'NIFTY', toast: true,
     });
   };
 
@@ -73,16 +89,20 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
     );
   };
 
-  const toggleTheme = () => {
-    updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' });
-  };
-
   return (
     <header className="market-bar">
       <div className="market-bar-top">
         <div className="brand-mark">
           <span className={`brand-dot ${market ? 'live' : 'idle'}`} aria-hidden="true" />
           <span className="brand-title">SensiEdge</span>
+          <span
+            className={`tag ${live.status === 'LIVE' ? 'bull' : 'bear'}`}
+            title={live.label}
+            aria-label={live.label}
+            style={{ fontSize: 8 }}
+          >
+            {live.status}{live.ageSec !== null ? ` ${live.ageSec}s` : ''}
+          </span>
           {symbols.length > 0 && (
             <select
               className="symbol-select mono"
@@ -123,14 +143,6 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
             title="Refresh data from open Sensibull tabs"
           >
             <RefreshCw size={12} aria-hidden="true" />
-          </button>
-          <button
-            className="btn btn-icon"
-            onClick={toggleTheme}
-            aria-label={`Switch to ${settings.theme === 'dark' ? 'light' : 'dark'} theme`}
-            title={`Switch to ${settings.theme === 'dark' ? 'light' : 'dark'} theme`}
-          >
-            {settings.theme === 'dark' ? <Sun size={12} aria-hidden="true" /> : <Moon size={12} aria-hidden="true" />}
           </button>
           {!isDashboard && (
             <button
@@ -212,6 +224,25 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
           </button>
         </div>
       )}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
+        <span
+          className="dim"
+          style={{ fontSize: 10 }}
+          role="status"
+          title={autoOpenStatus?.lastMessage ?? 'Auto-open important Sensibull pages when needed'}
+        >
+          {autoOpenSummary(autoOpenStatus, settings.profit.autoOpen.mode)}
+          {autoOpenStatus?.lastError ? ` • ${autoOpenStatus.lastError}` : ''}
+        </span>
+        <button
+          className="btn btn-xs"
+          onClick={handleOpenMissing}
+          aria-label="Open missing important Sensibull pages now"
+          title="Open missing Option Chain / Live Charts / OI pages now (background, deduped)"
+        >
+          Open missing now
+        </button>
+      </div>
     </header>
   );
 }

@@ -29,7 +29,7 @@ function buildSyntheticChain(expiry: string, T: number, forward: number, atmIv: 
       isLiquid: !illiquid,
       liquidityWarnings: illiquid ? ['Wide spread'] : [],
       source: 'API',
-      updatedAt: 1,
+      updatedAt: Date.UTC(2026, 11, 24, 10, 0, 0),
     };
     puts[k] = {
       underlying: 'NIFTY',
@@ -46,7 +46,7 @@ function buildSyntheticChain(expiry: string, T: number, forward: number, atmIv: 
       isLiquid: true,
       liquidityWarnings: [],
       source: 'API',
-      updatedAt: 1,
+      updatedAt: Date.UTC(2026, 11, 24, 10, 0, 0),
     };
   }
   return {
@@ -57,7 +57,7 @@ function buildSyntheticChain(expiry: string, T: number, forward: number, atmIv: 
     calls,
     puts,
     source: 'API',
-    updatedAt: 1,
+    updatedAt: Date.UTC(2026, 11, 24, 10, 0, 0),
   };
 }
 
@@ -65,8 +65,8 @@ function makeMarket(): UnderlyingMarketState {
   return {
     underlying: 'NIFTY',
     isIndex: true,
-    spotPrice: { value: 25300, source: 'API', updatedAt: 1 },
-    spotChangePct: { value: -0.5, source: 'API', updatedAt: 1 },
+    spotPrice: { value: 25300, source: 'API', updatedAt: Date.UTC(2026, 11, 24, 10, 0, 0) },
+    spotChangePct: { value: -0.5, source: 'API', updatedAt: Date.UTC(2026, 11, 24, 10, 0, 0) },
     lotSize: 65,
     selectedExpiry: '2026-12-29',
     availableExpiries: ['2026-12-29', '2027-01-05'],
@@ -75,9 +75,9 @@ function makeMarket(): UnderlyingMarketState {
       '2027-01-05': buildSyntheticChain('2027-01-05', 12 / 365, 25320, 0.13),
     },
     metrics: {
-      pcr: { value: 0.95, source: 'API', updatedAt: 1 },
-      ivp: { value: 18, source: 'API', updatedAt: 1 },
-      maxPain: { value: 25300, source: 'API', updatedAt: 1 },
+      pcr: { value: 0.95, source: 'API', updatedAt: Date.UTC(2026, 11, 24, 10, 0, 0) },
+      ivp: { value: 18, source: 'API', updatedAt: Date.UTC(2026, 11, 24, 10, 0, 0) },
+      maxPain: { value: 25300, source: 'API', updatedAt: Date.UTC(2026, 11, 24, 10, 0, 0) },
     },
     oiProfile: [],
     sources: [],

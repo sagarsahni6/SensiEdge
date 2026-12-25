@@ -1,6 +1,7 @@
 import { useAppStore } from '../../store/useAppStore';
 import { BROKER_PRESETS } from '../../engine/charges';
-import type { BrokerPresetId, DayCountBasis, VolModel } from '../../types/strategy';
+import type { AutoOpenMode, BrokerPresetId, DayCountBasis, VolModel } from '../../types/strategy';
+import { ensurePages } from '../auto-open-client';
 
 export function SettingsView() {
   const settings = useAppStore((s) => s.settings);
@@ -9,22 +10,15 @@ export function SettingsView() {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const updateSizingConfig = useAppStore((s) => s.updateSizingConfig);
   const updateWatchlist = useAppStore((s) => s.updateWatchlist);
+  const autoOpenStatus = useAppStore((s) => s.autoOpenStatus);
+  const ao = settings.profit.autoOpen;
+  const setAo = (patch: Partial<typeof ao>) => updateSettings({ profit: { ...settings.profit, autoOpen: { ...ao, ...patch } } });
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className="card">
-        <div className="card-title"><span>Appearance & Pricing (Black-76)</span></div>
+        <div className="card-title"><span>Pricing (Black-76) — light theme</span></div>
         <div className="grid-2">
-          <div className="field">
-            <label>Theme</label>
-            <select
-              value={settings.theme}
-              onChange={(e) => updateSettings({ theme: e.target.value as 'dark' | 'light' })}
-            >
-              <option value="dark">Dark Terminal</option>
-              <option value="light">Light Clean</option>
-            </select>
-          </div>
           <div className="field">
             <label>Day Count Basis</label>
             <select
@@ -270,7 +264,82 @@ export function SettingsView() {
         />
       </div>
 
+
       <div className="card">
+        <div className="card-title"><span>Auto-Open Important Pages</span></div>
+        <div className="grid-2">
+          <div className="field"><label>Mode</label>
+            <select aria-label="Auto-open mode" value={ao.mode} onChange={(e) => setAo({ mode: e.target.value as AutoOpenMode })}>
+              <option value="off">Off</option>
+              <option value="when-needed">When needed (recommended)</option>
+              <option value="startup-and-needed">On Chrome startup + when needed</option>
+            </select></div>
+          <div className="field"><label>Pin auto-opened tabs</label>
+            <select aria-label="Pin auto-opened tabs" value={ao.pinTabs ? 'on' : 'off'} onChange={(e) => setAo({ pinTabs: e.target.value === 'on' })}>
+              <option value="off">Off</option><option value="on">On</option>
+            </select></div>
+        </div>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 11, marginTop: 6 }}>
+          {([
+            ['optionChain', 'Option Chain'],
+            ['liveCharts', 'Live Options Charts'],
+            ['openInterest', 'Open Interest'],
+            ['positions', 'Positions (Exit & Risk only)'],
+          ] as const).map(([key, label]) => (
+            <label key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <input type="checkbox" checked={ao[key]} onChange={(e) => setAo({ [key]: e.target.checked })} />
+              {label}
+            </label>
+          ))}
+        </div>
+        <div className="dim" style={{ fontSize: 10, marginTop: 6 }}>
+          Missing pages open in background tabs (no focus steal), symbol-aware with no duplicates.
+          If you close an auto-opened page, SensiEdge waits ~5 minutes before reopening it.
+          <strong> Builder is never auto-opened</strong> — it stays explicit and gated by freshness/NO-TRADE/kill switch.
+          Positions uses the parser-supported <span className="mono">/positions</span> route; verify it once in your Chrome.
+        </div>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+          <button className="btn btn-xs btn-primary" onClick={() => void ensurePages({ trigger: 'manual', manual: true, toast: true })}>
+            Open missing now
+          </button>
+          <span className="dim" style={{ fontSize: 10 }} role="status">
+            {ao.mode === 'off' ? 'Auto-open OFF.' : autoOpenStatus?.lastMessage ?? 'Auto-open ready.'}
+            {autoOpenStatus?.missingLabels.length ? ` Missing: ${autoOpenStatus.missingLabels.join(', ')}.` : ''}
+            {autoOpenStatus?.lastError ? ` Last issue: ${autoOpenStatus.lastError}` : ''}
+          </span>
+        </div>
+      </div>
+
+            <div className="card">
+        <div className="card-title"><span>Profit Core — Freshness, Spreads & Risk Limits</span></div>
+        <div className="grid-2">
+          <div className="field"><label>Freshness gate (sec, 0=off)</label>
+            <input type="number" value={settings.profit.freshnessMaxAgeSec}
+              onChange={(e) => updateSettings({ profit: { ...settings.profit, freshnessMaxAgeSec: Math.max(0, Number(e.target.value) || 0) } })} /></div>
+          <div className="field"><label>Max spread % (bid/ask)</label>
+            <input type="number" value={settings.profit.maxSpreadPct}
+              onChange={(e) => updateSettings({ profit: { ...settings.profit, maxSpreadPct: Math.max(0, Number(e.target.value) || 0) } })} /></div>
+          <div className="field"><label>Max quote age (sec)</label>
+            <input type="number" value={settings.profit.maxQuoteAgeSec}
+              onChange={(e) => updateSettings({ profit: { ...settings.profit, maxQuoteAgeSec: Math.max(0, Number(e.target.value) || 0) } })} /></div>
+          <div className="field"><label>Daily loss limit % capital</label>
+            <input type="number" step="0.5" value={settings.profit.dailyLossLimitPct}
+              onChange={(e) => updateSettings({ profit: { ...settings.profit, dailyLossLimitPct: Math.max(0, Number(e.target.value) || 0) } })} /></div>
+          <div className="field"><label>Max open positions</label>
+            <input type="number" value={settings.profit.maxPositions}
+              onChange={(e) => updateSettings({ profit: { ...settings.profit, maxPositions: Math.max(1, Number(e.target.value) || 1) } })} /></div>
+          <div className="field"><label>Drawdown stop %</label>
+            <input type="number" step="1" value={settings.profit.drawdownStopPct}
+              onChange={(e) => updateSettings({ profit: { ...settings.profit, drawdownStopPct: Math.max(0, Number(e.target.value) || 0) } })} /></div>
+          <div className="field"><label>Smart alerts</label>
+            <select value={settings.profit.alertsEnabled ? 'on' : 'off'}
+              onChange={(e) => updateSettings({ profit: { ...settings.profit, alertsEnabled: e.target.value === 'on' } })}>
+              <option value="on">On</option><option value="off">Off</option>
+            </select></div>
+        </div>
+        <div className="dim" style={{ fontSize: 10 }}>Stale chain beyond the freshness gate = NO-TRADE. Bid/ask is used when Sensibull provides it; otherwise legs are labelled LTP-priced.</div>
+      </div>
+<div className="card">
         <div className="card-title"><span>Exchange Freeze Quantities (Order Slicing)</span></div>
         <div className="grid-3">
           {Object.entries(settings.freezeQtyMap).map(([sym, qty]) => (

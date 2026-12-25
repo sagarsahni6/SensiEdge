@@ -13,6 +13,9 @@ import { scoreUnderlyingOpportunity, type OpportunityScore } from './opportunity
 import { computePositionSizing, DEFAULT_SIZING_CONFIG, type PositionSizingResult, type SizingConfig } from './position-sizer';
 import { DEFAULT_FREEZE_QTY_MAP } from './order-slice';
 import { getActiveEventFlags, type EventRiskFlag } from './watchlist';
+import { assessFreshness } from './freshness';
+import { familyDemotions, type JournalEntry } from './journal';
+import type { KillSwitchVerdict } from './risk-heat';
 
 export type ProfileLabel =
   | 'BEST_OVERALL'
@@ -148,6 +151,8 @@ export function buildAutoSuggestReport(
   snapshotsBySymbol: Record<string, IntradaySnapshotRow[]> = {},
   freezeMap: Record<string, number> = DEFAULT_FREEZE_QTY_MAP,
   nowMs = Date.now(),
+  journalEntries: JournalEntry[] = [],
+  killSwitch: KillSwitchVerdict | null = null,
 ): AutoSuggestReport {
   const allOpportunities = Object.values(underlyings)
     .map((m) => scoreUnderlyingOpportunity(m, pricing, eventFlags, nowMs))
@@ -180,6 +185,22 @@ export function buildAutoSuggestReport(
     };
   }
 
+  if (killSwitch?.blocked) {
+    return {
+      verdict: 'NO_TRADE',
+      verdictReasons: killSwitch.reasons,
+      focusedSymbol,
+      opportunity,
+      bestIndex,
+      bestStock,
+      allOpportunities,
+      recommendations: [],
+      gammaBlast: null,
+      macroNote: null,
+      generatedAt: nowMs,
+    };
+  }
+
   // Macro FII/DII context if captured
   let macroNote: string | null = null;
   if (market.fiiDii) {
@@ -202,7 +223,10 @@ export function buildAutoSuggestReport(
   );
 
   // Broad internal evaluation so all 4 profiles can pick from rich candidates
+  const demotions = new Map<string, number>();
+  for (const [fam, d] of familyDemotions(journalEntries)) demotions.set(fam, d.penalty);
   const scanRes = generateRankedStrategies({
+    familyScorePenalty: Object.fromEntries(demotions),
     market,
     filters: {
       ...baseFilters,
@@ -271,11 +295,13 @@ export function buildAutoSuggestReport(
     .sort((a, b) => b.score.total - a.score.total)[0];
   pushProfile('LOW_IV_HEDGE', 'Low-IV / Hedge', hedge);
 
+  const freshness = assessFreshness(market, nowMs, baseFilters.freshnessMaxAgeSec ?? 30);
   // NO-TRADE Safety Gate (< 55/100 score, conflict/illiquidity warnings, or zero valid candidates)
-  const verdictReasons: string[] = [...opportunity.warnings];
+  const verdictReasons: string[] = [...opportunity.warnings, ...freshness.warnings];
   let verdict: AutoSuggestReport['verdict'] = 'HIGH_CONVICTION';
-  if (recommendations.length === 0 || opportunity.score < 55) {
+  if (!freshness.ok || recommendations.length === 0 || opportunity.score < 55) {
     verdict = 'NO_TRADE';
+    if (!freshness.ok) verdictReasons.unshift(...freshness.reasons.map((r) => `Freshness gate: ${r}`));
     if (opportunity.score < 55) {
       verdictReasons.unshift(`Opportunity score (${opportunity.score}/100) is below the 55 safety threshold.`);
     }

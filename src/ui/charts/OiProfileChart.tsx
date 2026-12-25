@@ -7,10 +7,9 @@ interface OiProfileChartProps {
   spot: number;
   mode?: 'oi' | 'change';
   height?: number;
-  isLight?: boolean;
 }
 
-export function OiProfileChart({ data, spot, mode = 'oi', height = 220, isLight = false }: OiProfileChartProps) {
+export function OiProfileChart({ data, spot, mode = 'oi', height = 220 }: OiProfileChartProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const instRef = useRef<echarts.ECharts | null>(null);
 
@@ -45,8 +44,8 @@ export function OiProfileChart({ data, spot, mode = 'oi', height = 220, isLight 
       slice = slice.slice(Math.max(0, best - 14), Math.min(slice.length, best + 15));
     }
 
-    const textColor = isLight ? '#475569' : '#91a2bc';
-    const gridColor = isLight ? '#e2e8f0' : '#1e2c44';
+    const textColor = '#475569';
+    const gridColor = '#e2e8f0';
     const labels = slice.map((p) => String(p.strike));
     const callSeries = slice.map((p) => (mode === 'oi' ? p.callOi : p.callOiChange));
     const putSeries = slice.map((p) => (mode === 'oi' ? p.putOi : p.putOiChange));
@@ -57,9 +56,9 @@ export function OiProfileChart({ data, spot, mode = 'oi', height = 220, isLight 
         grid: { left: 48, right: 12, top: 26, bottom: 28 },
         tooltip: {
           trigger: 'axis',
-          backgroundColor: isLight ? '#fff' : '#0f172a',
-          borderColor: isLight ? '#cbd5e1' : '#334155',
-          textStyle: { color: isLight ? '#0f172a' : '#e2e8f0', fontSize: 11 },
+          backgroundColor: '#fff',
+          borderColor: '#cbd5e1',
+          textStyle: { color: '#0f172a', fontSize: 11 },
           valueFormatter: (v: unknown) => `${(Number(v) / 1e5).toFixed(2)}L`,
         },
         legend: { top: 2, textStyle: { color: textColor, fontSize: 10 } },
@@ -85,7 +84,7 @@ export function OiProfileChart({ data, spot, mode = 'oi', height = 220, isLight 
       },
       true,
     );
-  }, [data, spot, mode, isLight]);
+  }, [data, spot, mode ]);
 
   return <div ref={ref} style={{ width: '100%', height }} />;
 }

@@ -66,7 +66,6 @@ export function CompareView() {
           spot={spotRef}
           breakevens={[]}
           height={240}
-          isLight={settings.theme === 'light'}
         />
 
         <div className="chip-grid" style={{ marginTop: 8 }}>

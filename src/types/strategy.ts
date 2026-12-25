@@ -54,6 +54,14 @@ export interface StrategyLeg {
   greeks?: OptionGreeks;
   isLiquid?: boolean;
   warnings?: string[];
+  /** Executable pricing (Bundle A): entryPrice is ask (BUY) / bid (SELL) when available. */
+  bid?: number | null;
+  ask?: number | null;
+  midPrice?: number;
+  limitPrice?: number;
+  spreadPct?: number | null;
+  quoteUpdatedAt?: number;
+  priceSource?: 'EXECUTABLE' | 'LTP';
 }
 
 export interface ChargesConfig {
@@ -118,6 +126,10 @@ export interface GeneratorFilters {
   minVolume: number;
   maxResults: number;
   weights: ScoreWeights;
+  /** Bundle A executable/freshness filters. maxSpreadPct applies only when bid/ask exists. */
+  maxSpreadPct: number;
+  maxQuoteAgeSec: number;
+  freshnessMaxAgeSec: number;
 }
 
 export interface ChargesBreakdown {
@@ -186,6 +198,14 @@ export interface StrategyAnalytics {
   daysToEvalExpiry: number;
   spotRef: number;
   forwardRef: number;
+  /** Basket execution quality vs mid (Bundle A); slippage already embedded in entry prices/EV. */
+  execution?: {
+    grade: string;
+    executableCoveragePct: number;
+    avgSpreadPct: number | null;
+    slippageInr: number;
+    label: string;
+  };
 }
 
 export interface ScoreBreakdown {
@@ -239,12 +259,61 @@ export interface ScenarioMatrix {
   targetDateIso: string;
 }
 
+export type AutoOpenMode = 'off' | 'when-needed' | 'startup-and-needed';
+
+export interface AutoOpenSettings {
+  mode: AutoOpenMode;
+  optionChain: boolean;
+  liveCharts: boolean;
+  openInterest: boolean;
+  /** Contextual only (Exit & Risk / alerts); never part of the core suite. */
+  positions: boolean;
+  pinTabs: boolean;
+}
+
+export const DEFAULT_AUTO_OPEN_SETTINGS: AutoOpenSettings = {
+  mode: 'when-needed',
+  optionChain: true,
+  liveCharts: true,
+  openInterest: true,
+  positions: false,
+  pinTabs: false,
+};
+
+export interface ProfitSettings {
+  autoOpen: AutoOpenSettings;
+  freshnessMaxAgeSec: number;
+  maxSpreadPct: number;
+  maxQuoteAgeSec: number;
+  dailyLossLimitPct: number;
+  maxPositions: number;
+  drawdownStopPct: number;
+  alertsEnabled: boolean;
+  alertsPaused: boolean;
+  dockCollapsed: boolean;
+  dockCorner: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
+}
+
+export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = {
+  autoOpen: { ...DEFAULT_AUTO_OPEN_SETTINGS },
+  freshnessMaxAgeSec: 30,
+  maxSpreadPct: 20,
+  maxQuoteAgeSec: 120,
+  dailyLossLimitPct: 3,
+  maxPositions: 4,
+  drawdownStopPct: 10,
+  alertsEnabled: true,
+  alertsPaused: false,
+  dockCollapsed: false,
+  dockCorner: 'bottom-right',
+};
+
 export interface ExtensionSettings {
+  profit: ProfitSettings;
   pricing: PricingConfig;
   charges: ChargesConfig;
   margin: MarginConfig;
   freezeQtyMap: Record<string, number>;
-  theme: 'dark' | 'light';
   throttleMs: number;
   autoRefreshSec: 0 | 15 | 30;
 }

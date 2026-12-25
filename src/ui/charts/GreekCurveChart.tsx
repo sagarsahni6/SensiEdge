@@ -9,7 +9,6 @@ interface GreekCurveChartProps {
   metric: GreekCurveMetric;
   spot: number;
   height?: number;
-  isLight?: boolean;
 }
 
 const META: Record<GreekCurveMetric, { label: string; color: string }> = {
@@ -21,7 +20,7 @@ const META: Record<GreekCurveMetric, { label: string; color: string }> = {
   charm: { label: 'Portfolio Charm (-dΔ/day)', color: '#fb923c' },
 };
 
-export function GreekCurveChart({ points, metric, spot, height = 225, isLight = false }: GreekCurveChartProps) {
+export function GreekCurveChart({ points, metric, spot, height = 225 }: GreekCurveChartProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const instRef = useRef<echarts.ECharts | null>(null);
 
@@ -41,8 +40,8 @@ export function GreekCurveChart({ points, metric, spot, height = 225, isLight = 
   useEffect(() => {
     const chart = instRef.current;
     if (!chart || points.length === 0) return;
-    const textColor = isLight ? '#475569' : '#91a2bc';
-    const gridColor = isLight ? '#e2e8f0' : '#1e2c44';
+    const textColor = '#475569';
+    const gridColor = '#e2e8f0';
     const spots = points.map((p) => p.spot.toFixed(0));
     const meta = META[metric];
 
@@ -63,9 +62,9 @@ export function GreekCurveChart({ points, metric, spot, height = 225, isLight = 
         title: { text: meta.label, left: 8, top: 2, textStyle: { color: textColor, fontSize: 10, fontWeight: 700 } },
         tooltip: {
           trigger: 'axis',
-          backgroundColor: isLight ? '#ffffff' : '#0f172a',
-          borderColor: isLight ? '#cbd5e1' : '#334155',
-          textStyle: { color: isLight ? '#0f172a' : '#e2e8f0', fontSize: 11 },
+          backgroundColor: '#ffffff',
+          borderColor: '#cbd5e1',
+          textStyle: { color: '#0f172a', fontSize: 11 },
           valueFormatter: (v: unknown) => {
             const n = Number(v);
             return Math.abs(n) < 1 ? n.toFixed(4) : n.toFixed(2);
@@ -105,7 +104,7 @@ export function GreekCurveChart({ points, metric, spot, height = 225, isLight = 
       },
       true,
     );
-  }, [points, metric, spot, isLight]);
+  }, [points, metric, spot ]);
 
   return <div ref={ref} style={{ width: '100%', height }} />;
 }

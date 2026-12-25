@@ -8,7 +8,6 @@ export function SnapshotsView() {
   const hub = useAppStore((s) => s.hub);
   const snapshots = useAppStore((s) => s.snapshots);
   const deltas = useAppStore((s) => s.deltas);
-  const settings = useAppStore((s) => s.settings);
   const setSnapshotsData = useAppStore((s) => s.setSnapshotsData);
   const setToast = useAppStore((s) => s.setToast);
 
@@ -88,16 +87,16 @@ export function SnapshotsView() {
       {snapshots.length >= 2 ? (
         <>
           <div className="card">
-            <IntradayTrendChart rows={snapshots} metric="pcr" title="PCR Intraday Trend" color="#10d98a" isLight={settings.theme === 'light'} />
+            <IntradayTrendChart rows={snapshots} metric="pcr" title="PCR Intraday Trend" color="#10d98a" />
           </div>
           <div className="card">
-            <IntradayTrendChart rows={snapshots} metric="atmIv" title="ATM IV (%) Trend" color="#fbbf24" isLight={settings.theme === 'light'} />
+            <IntradayTrendChart rows={snapshots} metric="atmIv" title="ATM IV (%) Trend" color="#fbbf24" />
           </div>
           <div className="card">
-            <IntradayTrendChart rows={snapshots} metric="maxPain" title="Max Pain Shift" color="#38bdf8" isLight={settings.theme === 'light'} />
+            <IntradayTrendChart rows={snapshots} metric="maxPain" title="Max Pain Shift" color="#38bdf8" />
           </div>
           <div className="card">
-            <IntradayTrendChart rows={snapshots} metric="atmStraddleLtp" title="ATM Straddle LTP" color="#c084fc" isLight={settings.theme === 'light'} />
+            <IntradayTrendChart rows={snapshots} metric="atmStraddleLtp" title="ATM Straddle LTP" color="#c084fc" />
           </div>
         </>
       ) : (

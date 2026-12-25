@@ -186,7 +186,6 @@ export function GammaBlastView() {
           callWall={report.callWallStrike}
           putWall={report.putWallStrike}
           height={210}
-          isLight={settings.theme === 'light'}
         />
       </div>
 

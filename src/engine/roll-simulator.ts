@@ -1,6 +1,9 @@
 import type { UnderlyingMarketState } from '../types/market';
 import type { ChargesConfig, MarginConfig, PricingConfig, StrategyAnalytics, StrategyLeg } from '../types/strategy';
 import { analyzeStrategy } from './payoff';
+import { calculateStrategyCharges } from './charges';
+import { executableEntryPrice } from './executable-pricing';
+import { positionMtm } from './exit-manager';
 
 export interface RollComparison {
   actionLabel: string;
@@ -14,6 +17,15 @@ export interface RollComparison {
   vegaShift: number;
   marginShift: number;
   popShift: number;
+  /** Charges to close original + open adjusted (both legs of the roll). */
+  rollCharges: number;
+  /** P&L if closed now at executable prices, after close charges. Null if entry unknown. */
+  closePnl: number | null;
+  /** EV of holding original to expiry (analytics EV). */
+  holdEv: number;
+  /** EV of adjusted structure plus roll cashflow minus roll charges. */
+  rollEv: number;
+  verdict: 'ROLL' | 'CLOSE' | 'HOLD';
 }
 
 export function simulateRoll(
@@ -33,13 +45,49 @@ export function simulateRoll(
   const original = analyzeStrategy(originalLegs, spotRef, fwdRef, market.isIndex, pricing, charges, margin);
   const adjusted = analyzeStrategy(adjustedLegs, spotRef, fwdRef, market.isIndex, pricing, charges, margin);
 
+  // Mark-to-market roll cashflow: close original at executable exit prices,
+  // open adjusted at executable entry prices. (Previously entry-price based,
+  // which fabricated cashflow whenever the market had moved.)
+  const closeCash = originalLegs.reduce((sum, l) => {
+    const sq = (l.action === 'BUY' ? 1 : -1) * l.lots * l.lotSize;
+    const exit = executableEntryPrice(
+      { bid: l.bid ?? null, ask: l.ask ?? null, ltp: l.currentLtp },
+      l.action === 'BUY' ? 'SELL' : 'BUY',
+    );
+    return sum + sq * exit.price;
+  }, 0);
+  const openCash = adjustedLegs.reduce((sum, l) => {
+    const sq = (l.action === 'BUY' ? 1 : -1) * l.lots * l.lotSize;
+    const entry = executableEntryPrice(
+      { bid: l.bid ?? null, ask: l.ask ?? null, ltp: l.currentLtp },
+      l.action,
+    );
+    return sum - sq * entry.price;
+  }, 0);
+  const rollCharges =
+    calculateStrategyCharges(originalLegs, charges).total +
+    calculateStrategyCharges(adjustedLegs, charges).total;
+  const mtm = positionMtm(originalLegs);
+  const closeCharges = calculateStrategyCharges(originalLegs, charges).total;
+  const closePnl = mtm.mtmInr !== null ? mtm.mtmInr - closeCharges : null;
+  const rollCashflow = Math.round(closeCash + openCash);
+  const holdEv = Math.round(original.expectedValue);
+  const rollEv = Math.round(adjusted.expectedValue + rollCashflow - rollCharges);
+  const best = Math.max(holdEv, rollEv, closePnl ?? -Infinity);
+  const verdict = best === rollEv ? 'ROLL' : best === closePnl ? 'CLOSE' : 'HOLD';
+
   return {
     actionLabel,
     originalLegs,
     adjustedLegs,
     original,
     adjusted,
-    rollCashflow: adjusted.netPremium - original.netPremium,
+    rollCashflow,
+    rollCharges: Math.round(rollCharges),
+    closePnl,
+    holdEv,
+    rollEv,
+    verdict,
     deltaShift: adjusted.netGreeks.delta - original.netGreeks.delta,
     thetaShift: adjusted.netGreeks.theta - original.netGreeks.theta,
     vegaShift: adjusted.netGreeks.vega - original.netGreeks.vega,

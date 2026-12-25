@@ -1,42 +1,44 @@
 /* ==========================================================================
-   SensiEdge Design System — Precision OLED Trading Terminal
-   Tokens guided by ui-ux-pro-max (Dark OLED, High Density 9/10, WCAG >=4.5:1)
+   SensiEdge Design System — Light theme only (dark theme removed 2026-12-25)
+   Design tokens: colour / spacing / radius / shadow / typography.
+   WCAG-minded contrast (>=4.5:1 body text), visible focus rings,
+   semantic colour never the only indicator (labels accompany colour).
    ========================================================================== */
 
 :root {
-  /* Palette: OLED Slate & High-Contrast Semantics */
-  --bg: #020617;
-  --surface: #0b1120;
-  --surface-2: #111a2e;
-  --surface-elevated: #172238;
-  --surface-hover: #1c2a44;
-  --border: #1e2d47;
-  --border-strong: #31486f;
+  /* Palette: light surfaces, dark text, high-contrast semantics */
+  --bg: #eef2f7;
+  --surface: #ffffff;
+  --surface-2: #f4f7fb;
+  --surface-elevated: #e8eef6;
+  --surface-hover: #dde6f2;
+  --border: #d0dae8;
+  --border-strong: #a7b8d0;
 
-  --text: #f1f5f9;
-  --text-muted: #a6b7cf;     /* >= 8:1 on --surface */
-  --text-dim: #7f94b2;       /* >= 5.1:1 on --surface (passes AA 4.5:1) */
+  --text: #0f172a;
+  --text-muted: #334155;     /* >= 9.5:1 on white */
+  --text-dim: #475569;       /* >= 7:1 on white (passes AA) */
 
-  --accent: #38bdf8;
-  --accent-hover: #7dd3fc;
-  --accent-dim: rgba(56, 189, 248, 0.14);
-  --accent-border: rgba(56, 189, 248, 0.42);
+  --accent: #0284c7;
+  --accent-hover: #0369a1;
+  --accent-dim: rgba(2, 132, 199, 0.11);
+  --accent-border: rgba(2, 132, 199, 0.4);
 
-  --bull: #22c55e;
-  --bull-bright: #4ade80;
-  --bull-dim: rgba(34, 197, 94, 0.14);
-  --bull-border: rgba(34, 197, 94, 0.42);
+  --bull: #15803d;
+  --bull-bright: #16a34a;
+  --bull-dim: rgba(21, 128, 61, 0.1);
+  --bull-border: rgba(21, 128, 61, 0.36);
 
-  --bear: #f87171;
-  --bear-dim: rgba(248, 113, 113, 0.14);
-  --bear-border: rgba(248, 113, 113, 0.44);
+  --bear: #b91c1c;
+  --bear-dim: rgba(185, 28, 28, 0.1);
+  --bear-border: rgba(185, 28, 28, 0.38);
 
-  --warn: #fbbf24;
-  --warn-dim: rgba(251, 191, 36, 0.14);
-  --warn-border: rgba(251, 191, 36, 0.42);
+  --warn: #b45309;
+  --warn-dim: rgba(180, 83, 9, 0.11);
+  --warn-border: rgba(180, 83, 9, 0.38);
 
-  --purple: #c084fc;
-  --purple-dim: rgba(192, 132, 252, 0.14);
+  --purple: #7e22ce;
+  --purple-dim: rgba(126, 34, 206, 0.1);
 
   /* Spacing Rhythm (4px base, dense dashboard 8-32px) */
   --sp-1: 4px;
@@ -67,51 +69,14 @@
   --t-med: 220ms;
 
   /* Shadows & Focus */
-  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 4px 14px rgba(2, 6, 23, 0.45);
-  --shadow-toast: 0 12px 32px rgba(0, 0, 0, 0.65);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
+  --shadow-toast: 0 12px 28px rgba(15, 23, 42, 0.18);
   --ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
 
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
   --font-mono: 'Fira Code', 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 
-[data-theme='light'] {
-  --bg: #eef2f7;
-  --surface: #ffffff;
-  --surface-2: #f4f7fb;
-  --surface-elevated: #e8eef6;
-  --surface-hover: #dde6f2;
-  --border: #d0dae8;
-  --border-strong: #a7b8d0;
-
-  --text: #0f172a;
-  --text-muted: #334155;     /* >= 9.5:1 on white */
-  --text-dim: #475569;       /* >= 7:1 on white */
-
-  --accent: #0284c7;
-  --accent-hover: #0369a1;
-  --accent-dim: rgba(2, 132, 199, 0.11);
-  --accent-border: rgba(2, 132, 199, 0.4);
-
-  --bull: #15803d;
-  --bull-bright: #16a34a;
-  --bull-dim: rgba(21, 128, 61, 0.1);
-  --bull-border: rgba(21, 128, 61, 0.36);
-
-  --bear: #b91c1c;
-  --bear-dim: rgba(185, 28, 28, 0.1);
-  --bear-border: rgba(185, 28, 28, 0.38);
-
-  --warn: #b45309;
-  --warn-dim: rgba(180, 83, 9, 0.11);
-  --warn-border: rgba(180, 83, 9, 0.38);
-
-  --purple: #7e22ce;
-  --purple-dim: rgba(126, 34, 206, 0.1);
-
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 4px 12px rgba(15, 23, 42, 0.04);
-  --shadow-toast: 0 12px 28px rgba(15, 23, 42, 0.18);
-}
 
 *,
 *::before,
@@ -542,7 +507,7 @@ summary:focus-visible,
 .btn-primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #03121f;
+  color: #ffffff;
   font-weight: 700;
 }
 
@@ -551,9 +516,6 @@ summary:focus-visible,
   border-color: var(--accent-hover);
 }
 
-[data-theme='light'] .btn-primary {
-  color: #ffffff;
-}
 
 .btn-icon {
   width: 26px;
@@ -819,13 +781,10 @@ input[type='range']::-webkit-slider-thumb:hover {
 
 .table td {
   padding: 6px 5px;
-  border-bottom: 1px solid rgba(30, 45, 71, 0.65);
+  border-bottom: 1px solid rgba(208, 218, 232, 0.8);
   vertical-align: middle;
 }
 
-[data-theme='light'] .table td {
-  border-bottom-color: rgba(208, 218, 232, 0.8);
-}
 
 .table tbody tr:hover {
   background: var(--surface-2);
@@ -980,4 +939,27 @@ input[type='range']::-webkit-slider-thumb:hover {
   border-radius: var(--r-md);
   padding: 5px 8px;
   font-size: var(--text-2xs);
+}
+
+/* ===========================
+   UI/UX pass (light only)
+   =========================== */
+.data-table { width: 100%; border-collapse: collapse; font-size: 11px; display: block; overflow-x: auto; }
+.data-table th { text-align: left; padding: 5px 6px; border-bottom: 2px solid var(--border-strong);
+  color: var(--text-muted); font-size: 10px; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+.data-table td { padding: 5px 6px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.data-table tbody tr:hover { background: var(--surface-2); }
+.alert-warn { background: var(--warn-dim); border: 1px solid var(--warn-border); color: var(--text);
+  border-radius: var(--r-md); padding: 7px 9px; }
+.alert-bear { background: var(--bear-dim); border: 1px solid var(--bear-border); color: var(--text);
+  border-radius: var(--r-md); padding: 7px 9px; }
+.field-label { display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted); font-weight: 600; }
+.input { background: var(--surface); color: var(--text); border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm); padding: 5px 7px; font-size: var(--text-sm); min-height: 28px; }
+.input:focus-visible { outline: none; box-shadow: var(--ring); }
+.card { overflow-wrap: anywhere; }
+.main-scroll { padding-bottom: 76px; } /* safe area for floating dock */
+@media (max-width: 420px) {
+  .data-table { font-size: 10px; }
+  .card { padding: 9px; }
 }

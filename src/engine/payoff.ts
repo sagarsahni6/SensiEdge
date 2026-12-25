@@ -13,6 +13,7 @@ import { calculateStrategyCharges } from './charges';
 import { computeDaysToExpiry, computeYearsBetween, computeYearsToExpiry } from './dte';
 import { buildImpliedDistribution, buildLognormalDistribution } from './implied-pdf';
 import { estimateStrategyMargin } from './margin';
+import { basketExecutionQuality } from './executable-pricing';
 import { buildExpiryVolSmile, queryVolAtScenario, type ExpiryVolSmile } from './vol-surface';
 
 export const DEFAULT_PRICING_CONFIG: PricingConfig = {
@@ -440,6 +441,7 @@ export function analyzeStrategy(
     daysToEvalExpiry: daysToEval,
     spotRef: safeSpot,
     forwardRef: safeFwd,
+    execution: basketExecutionQuality(legs),
   };
 }
 

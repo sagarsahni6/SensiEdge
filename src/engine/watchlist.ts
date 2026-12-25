@@ -4,6 +4,7 @@ export const DEFAULT_INDEX_WATCHLIST: string[] = [
   'FINNIFTY',
   'MIDCPNIFTY',
   'SENSEX',
+  'BANKEX', // BFO capture supported (exchange/lot/freeze maps); lot size from capture
 ];
 
 export const DEFAULT_STOCK_WATCHLIST: string[] = [
@@ -32,6 +33,33 @@ export const DEFAULT_STOCK_WATCHLIST: string[] = [
   'HCLTECH',
   'WIPRO',
   'INDUSINDBK',
+  // Next 25 liquid NSE F&O names (top ~50 total; editable in Settings).
+  // Lot sizes are NOT hardcoded here — they come from captured instrument data.
+  'ULTRACEMCO',
+  'ASIANPAINT',
+  'TITAN',
+  'NESTLEIND',
+  'BAJAJFINSV',
+  'ONGC',
+  'COALINDIA',
+  'JSWSTEEL',
+  'HINDALCO',
+  'TATAPOWER',
+  'GRASIM',
+  'DRREDDY',
+  'CIPLA',
+  'DIVISLAB',
+  'EICHERMOT',
+  'HEROMOTOCH',
+  'BAJAJ-AUTO',
+  'BPCL',
+  'IOC',
+  'GAIL',
+  'VEDL',
+  'DLF',
+  'TRENT',
+  'BEL',
+  'HAL',
 ];
 
 export interface EventRiskFlag {
