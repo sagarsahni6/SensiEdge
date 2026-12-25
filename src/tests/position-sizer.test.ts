@@ -58,8 +58,9 @@ describe('Position Sizer & Risk-of-Ruin', () => {
     expect(res.marginBudgetInr).toBe(175000);
     expect(res.recommendedLots).toBe(1);
     expect(res.exceedsOneLotRisk).toBe(false);
-    expect(res.kellyPct).toBeGreaterThan(0);
-    expect(res.riskOfRuinPct).toBeLessThan(100);
+    // Kelly / risk-of-ruin were fabricated from RN POP: now honestly null.
+    expect(res.kellyPct).toBeNull();
+    expect(res.riskOfRuinPct).toBeNull();
   });
 
   it('warns when 1 lot exceeds max risk % cap', () => {

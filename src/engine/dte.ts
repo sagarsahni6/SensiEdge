@@ -5,7 +5,7 @@ const IST_EXPIRY_MIN_UTC = 0;
 
 export function getExpiryTimestampMs(expiryIso: string): number {
   const m = expiryIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return Date.now();
+  if (!m) throw new RangeError(`Invalid expiry date (expected YYYY-MM-DD): ${expiryIso}`);
   return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), IST_EXPIRY_HOUR_UTC, IST_EXPIRY_MIN_UTC, 0, 0);
 }
 

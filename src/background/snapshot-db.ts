@@ -33,6 +33,8 @@ export async function logBlastSignal(row: BlastSignalLogRow): Promise<boolean> {
   if (row.ts - last < 15 * 60_000) return false;
   lastBlastLogByKey.set(key, row.ts);
   await db.blastSignals.add({ ...row, evaluated: false });
+  // Prune signal log older than 30 days so it cannot grow unbounded.
+  await db.blastSignals.where('ts').below(row.ts - 30 * 86400_000).delete();
   return true;
 }
 
@@ -50,8 +52,12 @@ export async function updateBlastOutcomes(underlying: string, currentSpot: numbe
         : r.direction === 'DOWN'
           ? r.spotAtSignal - currentSpot
           : Math.abs(currentSpot - r.spotAtSignal);
-    const bestMove = Math.max(r.maxFavMovePts ?? 0, rawMove);
     const ageMs = nowMs - r.ts;
+    // Only moves inside the 45m evaluation window count. A spot update
+    // arriving after the window (or next session) must not convert a
+    // miss into a hit; it simply closes the row as evaluated.
+    const withinWindow = ageMs <= 45 * 60_000;
+    const bestMove = withinWindow ? Math.max(r.maxFavMovePts ?? 0, rawMove) : (r.maxFavMovePts ?? 0);
     const hitTarget = r.projectedMovePts > 0 && bestMove >= r.projectedMovePts * 0.5;
     if (hitTarget || ageMs >= 45 * 60_000) {
       await db.blastSignals.update(r.id, {
@@ -75,7 +81,8 @@ export async function getBlastSignalStats(underlying?: string, limit = 60): Prom
     ? await db.blastSignals.where('[underlying+ts]').between([underlying, 0], [underlying, Number.MAX_SAFE_INTEGER]).toArray()
     : await db.blastSignals.orderBy('ts').toArray();
   const rows = all.slice(-limit).reverse();
-  const evalRows = all.filter((r) => r.evaluated);
+  // TWO_SIDED signals can 'hit' either way; exclude them from the directional hit rate.
+  const evalRows = all.filter((r) => r.evaluated && r.direction !== 'TWO_SIDED');
   const hits = evalRows.filter((r) => r.hit).length;
   return {
     rows,

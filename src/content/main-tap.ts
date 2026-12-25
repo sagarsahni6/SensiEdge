@@ -357,6 +357,19 @@ import type { TapMessageKind } from '../types/messages';
           `Could not resolve Sensibull instrument token for ${u} ${l.expiry} ${l.strike}${l.optionType} (indexed ${metaLookup.size} entries, ${symKeys.length} for ${u})`,
         );
       }
+      // Leg integrity: resolved instrument must match the displayed leg.
+      if (
+        Number(meta.strike) !== Number(l.strike) ||
+        String(meta.expiry).slice(0, 10) !== String(l.expiry).slice(0, 10) ||
+        String(meta.instrument_type).toUpperCase() !== l.optionType
+      ) {
+        throw new Error(
+          `Builder leg mismatch for ${u} ${l.expiry} ${l.strike}${l.optionType}: resolved ${meta.tradingsymbol} (${meta.expiry} ${meta.strike}${meta.instrument_type}). Aborting instead of sending a different leg.`,
+        );
+      }
+      if (!Number.isInteger(l.lots) || l.lots < 1 || l.lots > 4) {
+        throw new Error(`Invalid lots (${l.lots}) for ${u} ${l.strike}${l.optionType}: 1-lot lock allows integer 1-4 (ratio legs).`);
+      }
       const lotSize = meta.lot_size || l.lotSize || 1;
       const ivPct = l.iv !== undefined && l.iv > 0 ? (l.iv < 1.5 ? l.iv * 100 : l.iv) : 0;
       return {
@@ -371,7 +384,7 @@ import type { TapMessageKind } from '../types/messages';
         expiry: meta.expiry,
         action: l.action,
         // Sensibull's analyze-builder-data -> xL() multiplies `quantity * lot_size`, so quantity MUST be in LOTS!
-        quantity: Math.max(1, l.lots),
+        quantity: l.lots,
         entryPrice: Number(l.entryPrice.toFixed(2)),
         iv: Number(ivPct.toFixed(2)),
         isLiquid: true,
@@ -451,7 +464,7 @@ import type { TapMessageKind } from '../types/messages';
         (l.tradingsymbol ? metaLookup.get(`SYM|${l.tradingsymbol}`) : undefined) ??
         metaLookup.get(`${u}|${l.expiry}|${l.strike}|${l.optionType}`);
       const lotSize = meta?.lot_size || l.lotSize || 1;
-      const qty = Math.max(1, l.lots) * lotSize;
+      const qty = Math.min(4, Math.max(1, Math.round(l.lots))) * lotSize;
       const exchange = meta?.exchange || (u === 'SENSEX' || u === 'BANKEX' ? 'BFO' : 'NFO');
       return {
         exchange,

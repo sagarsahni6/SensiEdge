@@ -22,6 +22,15 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
   defaultTargetIvShiftPts: 0,
 };
 
+/** Normalise an IV that may arrive in percent form (12.5) vs decimal (0.125).
+ *  Returns null when unusable so callers can flag the assumption. */
+export function sanitizeIv(iv: number | null | undefined): number | null {
+  if (iv === null || iv === undefined || !Number.isFinite(iv) || iv <= 0) return null;
+  if (iv <= 3) return iv;
+  if (iv <= 300) return iv / 100; // percent form
+  return null;
+}
+
 function signedQty(leg: StrategyLeg): number {
   return (leg.action === 'BUY' ? 1 : -1) * leg.lots * leg.lotSize;
 }
@@ -48,11 +57,13 @@ export function evaluatePortfolioPnlAt(
     const legFwd = Math.max(0.01, baseFwd * spotRatio);
     let value = 0;
     if (tRem <= 1e-7) {
-      value = leg.optionType === 'CE' ? Math.max(0, legFwd - leg.strike) : Math.max(0, leg.strike - legFwd);
+      // Cash-settled options settle on spot: intrinsic uses simSpot, not the
+      // basis-scaled forward (forward is only for pre-expiry valuation).
+      value = leg.optionType === 'CE' ? Math.max(0, simSpot - leg.strike) : Math.max(0, leg.strike - simSpot);
     } else {
       const smile = smilesByExpiry?.[leg.expiry];
       const ivAdj = queryVolAtScenario(
-        Math.max(0.01, leg.iv || 0.14),
+        Math.max(0.01, sanitizeIv(leg.iv) ?? 0.14),
         leg.strike,
         baseFwd,
         legFwd,
@@ -102,7 +113,7 @@ function evaluatePortfolioGreeksAt(
     const legFwd = Math.max(0.01, baseFwd * spotRatio);
     const smile = smilesByExpiry?.[leg.expiry];
     const ivAdj = queryVolAtScenario(
-      Math.max(0.01, leg.iv || 0.14),
+      Math.max(0.01, sanitizeIv(leg.iv) ?? 0.14),
       leg.strike,
       baseFwd,
       legFwd,
@@ -237,7 +248,7 @@ export function analyzeStrategy(
       leg.forwardPrice || safeFwd,
       leg.strike,
       tLeg,
-      Math.max(0.01, leg.iv || 0.14),
+      Math.max(0.01, sanitizeIv(leg.iv) ?? 0.14),
       pricing.riskFreeRate,
       leg.optionType,
       pricing.dayCountBasis,
@@ -253,7 +264,7 @@ export function analyzeStrategy(
     netSpeed += (g.speed ?? 0) * sq;
   }
 
-  const charges = calculateStrategyCharges(legs, chargesCfg);
+  const charges = calculateStrategyCharges(legs, chargesCfg, undefined, safeSpot);
   const margin = estimateStrategyMargin(
     legs,
     isIndex,
@@ -263,9 +274,13 @@ export function analyzeStrategy(
     opts?.exactMarginSource ?? 'BUILDER',
   );
 
+  const nearestAtmLeg = legs.length
+    ? [...legs].sort((a, b) => Math.abs(a.strike - safeSpot) - Math.abs(b.strike - safeSpot))[0]
+    : null;
   const atmIv =
-    opts?.atmIvOverride ??
-    legs.reduce((sum, l) => sum + (l.iv || 0.14), 0) / Math.max(1, legs.length);
+    sanitizeIv(opts?.atmIvOverride) ??
+    sanitizeIv(nearestAtmLeg?.iv) ??
+    0.14;
   const sigma = Math.max(0.05, Math.min(2.0, atmIv));
   const stdMove = sigma * Math.sqrt(tEval);
   const minStrike = legs.length > 0 ? Math.min(...legs.map((l) => l.strike)) : safeSpot * 0.9;
@@ -308,14 +323,35 @@ export function analyzeStrategy(
     pnl: evaluatePortfolioPnlAt(legs, s, safeSpot, evalExpiryMs, pricing, 0, smiles) - charges.total,
   }));
 
-  const isUnlimitedProfit = !isMultiExpiry && netCeQtyAtEval > 0;
-  const isUnlimitedLoss = !isMultiExpiry && netCeQtyAtEval < 0;
+  // Structural extremes: as spot -> infinity the P&L slope at any expiry
+  // segment equals the net CE qty of legs alive at/after that expiry.
+  // A negative slope in ANY segment (e.g. reverse calendar after the near
+  // leg expires) is unlimited loss; positive is unlimited profit.
+  let isUnlimitedProfit = false;
+  let isUnlimitedLoss = false;
+  for (const exp of sortedExpiries) {
+    const slope = legs
+      .filter((l) => l.expiry >= exp && l.optionType === 'CE')
+      .reduce((sum, l) => sum + signedQty(l), 0);
+    // Loss tail matters over the whole life (reverse calendar); profit is
+    // reported at the eval horizon so calendars keep a finite maxProfit.
+    if (exp === evalExpiry && slope > 0) isUnlimitedProfit = true;
+    if (slope < 0) isUnlimitedLoss = true;
+  }
+  if (sortedExpiries.length === 0) {
+    isUnlimitedProfit = netCeQtyAtEval > 0;
+    isUnlimitedLoss = netCeQtyAtEval < 0;
+  }
 
+  // Extremes must include spot = 0 (naked short put tail) and a far upside
+  // point (multi-expiry structures), not only the display grid.
+  const extremeSpots = [0, ...denseSorted, safeSpot * 1.5, safeSpot * 2, safeSpot * 3];
   let maxPnl = -Infinity;
   let minPnl = Infinity;
-  for (const pt of exactPts) {
-    if (pt.pnl > maxPnl) maxPnl = pt.pnl;
-    if (pt.pnl < minPnl) minPnl = pt.pnl;
+  for (const s of extremeSpots) {
+    const pnl = evaluatePortfolioPnlAt(legs, s, safeSpot, evalExpiryMs, pricing, 0, smiles) - charges.total;
+    if (pnl > maxPnl) maxPnl = pnl;
+    if (pnl < minPnl) minPnl = pnl;
   }
 
   const maxProfit = isUnlimitedProfit ? null : Number.isFinite(maxPnl) ? maxPnl : 0;
@@ -375,7 +411,11 @@ export function analyzeStrategy(
     popModel: impDist.model,
     expectedMove1Sd: impDist.expectedMove1Sd,
     expectedMove2Sd: impDist.expectedMove2Sd,
-    expectedValue: activeEv,
+    // Present-value EV: discount expiry P&L so a model-priced trade shows
+    // EV ~= -charges instead of +rT x premium (risk-neutral POP/EV basis).
+    expectedValue:
+      Math.exp(-pricing.riskFreeRate * tEval) * activeEv +
+      netPremium * (1 - Math.exp(-pricing.riskFreeRate * tEval)),
     riskReward,
     romPct,
     netGreeks: {

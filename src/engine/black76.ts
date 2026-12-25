@@ -137,7 +137,7 @@ export function priceBlack76(
 }
 
 /**
- * Solve Black-76 implied volatility via Newton-Raphson with Brent/bisection fallback.
+ * Solve Black-76 implied volatility via Newton-Raphson with bisection fallback.
  * Returns annualized decimal volatility (e.g. 0.125) or null if price is outside arbitrage bounds.
  */
 export function solveImpliedVolatility(
@@ -153,13 +153,16 @@ export function solveImpliedVolatility(
   const intrinsicDisc = disc * (optionType === 'CE' ? Math.max(0, forward - strike) : Math.max(0, strike - forward));
   const upperBound = disc * (optionType === 'CE' ? forward : strike);
   if (marketPrice < intrinsicDisc - 1e-4 || marketPrice > upperBound + 1e-4) return null;
+  // Price at (discounted) intrinsic carries no vol information (deep ITM):
+  // IV is unidentifiable, return null instead of a fabricated guess.
+  if (marketPrice - intrinsicDisc < 1e-6) return null;
 
   // 1. Newton-Raphson warm start
   let sigma = 0.2;
   for (let i = 0; i < 20; i++) {
     const res = priceBlack76(forward, strike, tYears, sigma, rate, optionType);
     const diff = res.price - marketPrice;
-    if (Math.abs(diff) < 1e-7) return sigma;
+    if (Math.abs(diff) < 1e-7 && res.vega * 100 > 1e-4) return sigma;
     const vegaAbs = res.vega * 100; // per 1.0 sigma
     if (vegaAbs < 1e-7) break;
     const next = sigma - diff / vegaAbs;

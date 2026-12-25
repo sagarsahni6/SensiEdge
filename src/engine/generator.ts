@@ -236,7 +236,10 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       continue;
     }
     if (filters.minRiskReward > 0) {
-      if (analytics.riskReward !== null && analytics.riskReward < filters.minRiskReward) {
+      if (
+        analytics.isUnlimitedLoss ||
+        (analytics.riskReward !== null && analytics.riskReward < filters.minRiskReward)
+      ) {
         filteredOutCount += 1;
         continue;
       }

@@ -1,6 +1,6 @@
 # SensiEdge
 
-**SensiEdge** is an advanced Manifest V3 Chrome extension that fuses live data from open **Sensibull** browser tabs (`option-chain`, `live-options-charts`, `open-interest/*`, and Strategy Builder) into an institutional-grade options strategy generator, Black-76 calculator, Gamma Blast predictor, and risk workbench — running **100% locally in your browser**.
+**SensiEdge** is an advanced Manifest V3 Chrome extension that fuses live data from open **Sensibull** browser tabs (`option-chain`, `live-options-charts`, `open-interest/*`, and Strategy Builder) into an institutional-grade options strategy generator, Black-76 calculator, Gamma Blast predictor, and risk workbench — running **locally in your browser** (no external backend; on your actions it makes authenticated calls to Sensibull itself, e.g. exact margin and Builder redirect).
 
 ## Features
 
@@ -23,7 +23,7 @@
   - **Breeden-Litzenberger Implied Risk-Neutral PDF POP** with automatic Lognormal fallback (`PDF` vs `LOGN`).
   - **2026 NSE Options Statutory Charges** (editable presets: Zerodha, Angel One, Dhan, Upstox, Groww, Custom; STT `0.15%`, NSE txn `0.03553%`, SEBI `₹10/cr`, Stamp `0.003%`, GST `18%`).
   - Local SPAN+Exposure margin estimator, on-demand exact exchange margin (`calculate_margin_v4`, `30s` cache), blocked-strike filtering, and **2026 NSE/BSE freeze-quantity order slicing**.
-  - **1-Lot Fixed Mode**: All strategies and sizing recommendations default strictly to **1 lot**.
+  - **1-Lot Fixed Mode**: Strategies and sizing default to **1 base lot** (ratio/butterfly structures keep their internal 1:2 leg ratio, so the short leg is 2 lots). Sizing recommends **0 lots (NO-TRADE)** when 1 lot breaches your risk/margin caps.
 - **Native Sensibull Strategy Builder Bridge & Exports**
   - One-click **Open in Sensibull Builder** resolving exact `SQ()`/`RRe()` metacache tokens and creating a native `?builder_redirect_id=...` URL (with lot-unit quantity handling).
   - Exports: Generic Strategy CSV, Freeze-Sliced Zerodha Basket CSV, validated `sensiedge-v1` JSON export/import, and formatted Clipboard Trade Ticket.
@@ -117,7 +117,7 @@ python scripts/gen-icons.py
 
 - **Not Financial Advice**: SensiEdge is an analytical calculator and decision-support tool for educational and research use only. Options trading involves substantial risk of loss.
 - **Unofficial Tool**: SensiEdge is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Sensibull or any brokerage. Sensibull API schemas and UI layouts may change at any time.
-- **Privacy**: All market processing, strategy scoring, IndexedDB snapshots, and signal logs stay **100% local in your browser**. No external backend servers or credential harvesting exist.
+- **Privacy**: All market processing, strategy scoring, IndexedDB snapshots, and signal logs stay **local in your browser**. No external backend servers, analytics, or credential harvesting exist; the only network calls are to Sensibull domains, some authenticated and user-triggered (exact margin, Builder redirect, expiry fetch). POP/EV are **risk-neutral** model estimates priced off LTP, not real-world probabilities or executable prices — verify bid-ask before ordering.
 
 ## License
 
