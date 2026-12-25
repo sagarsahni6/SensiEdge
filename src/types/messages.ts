@@ -95,6 +95,7 @@ export type RuntimeRequest =
   | { type: 'LOG_BLAST_SIGNAL'; row: BlastSignalLogRow }
   | { type: 'GET_BLAST_SIGNALS'; underlying?: string; limit?: number }
   | { type: 'SEND_TO_BUILDER'; underlying: string; legs: BuilderRequestLeg[] }
+  | { type: 'OPEN_SENSIBULL_SUITE'; underlying?: string }
   | { type: 'OPEN_DASHBOARD' };
 
 export type RuntimeResponse =

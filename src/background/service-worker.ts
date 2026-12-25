@@ -138,6 +138,51 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
     return true;
   }
 
+  if (rawMsg.type === 'OPEN_SENSIBULL_SUITE') {
+    const sym = encodeURIComponent((rawMsg.underlying || 'NIFTY').toUpperCase());
+    const targets = [
+      { match: '/option-chain', url: `https://web.sensibull.com/option-chain?tradingsymbol=${sym}` },
+      { match: '/live-options-charts', url: `https://web.sensibull.com/live-options-charts?tradingsymbol=${sym}` },
+      { match: '/open-interest', url: `https://web.sensibull.com/open-interest/oi-change-vs-strike?tradingsymbol=${sym}` },
+    ];
+
+    (async () => {
+      const existing = await chrome.tabs.query({
+        currentWindow: true,
+        url: [
+          'https://web.sensibull.com/*',
+          'https://sensibull.zerodha.com/*',
+          'https://sensibull.angelbroking.com/*',
+          'https://sensibull.upstox.com/*',
+          'https://sensibull.icicidirect.com/*',
+        ],
+      });
+
+      let opened = 0;
+      let alreadyOpen = 0;
+      for (const t of targets) {
+        const found = existing.some((tab) => (tab.url ?? '').toLowerCase().includes(t.match));
+        if (found) {
+          alreadyOpen += 1;
+          continue;
+        }
+        await chrome.tabs.create({ url: t.url, active: opened === 0 && existing.length === 0 });
+        opened += 1;
+      }
+
+      const msg =
+        opened === 0
+          ? `All 3 Sensibull tabs are already open.`
+          : alreadyOpen > 0
+            ? `Opened ${opened} missing Sensibull tab${opened > 1 ? 's' : ''} (${alreadyOpen} already open).`
+            : `Opened Option Chain, Live Charts & OI Charts for ${decodeURIComponent(sym)}.`;
+      sendResponse({ ok: true, message: msg } satisfies RuntimeResponse);
+    })().catch((err) => {
+      sendResponse({ ok: false, error: String(err instanceof Error ? err.message : err) } satisfies RuntimeResponse);
+    });
+    return true;
+  }
+
   if (rawMsg.type === 'REQUEST_ACTIVE_FETCH') {
     const targetTab = rawMsg.tabId
       ? { tabId: rawMsg.tabId }

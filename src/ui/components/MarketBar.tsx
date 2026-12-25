@@ -1,4 +1,4 @@
-import { DownloadCloud, ExternalLink, Moon, RefreshCw, Sun } from 'lucide-react';
+import { DownloadCloud, ExternalLink, LayoutGrid, Moon, RefreshCw, Sun } from 'lucide-react';
 import { getActiveMarket, useAppStore } from '../../store/useAppStore';
 import { fmtAge, fmtPrice } from '../utils/format';
 
@@ -62,6 +62,16 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
     chrome.runtime.sendMessage({ type: 'OPEN_DASHBOARD' });
   };
 
+  const handleOpenSuite = () => {
+    chrome.runtime.sendMessage(
+      { type: 'OPEN_SENSIBULL_SUITE', underlying: market?.underlying ?? 'NIFTY' },
+      (resp) => {
+        if (resp?.ok) setToast(resp.message ?? 'Opened Sensibull tabs.');
+        else setToast(resp?.error ?? 'Could not open Sensibull tabs.');
+      },
+    );
+  };
+
   const toggleTheme = () => {
     updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' });
   };
@@ -88,13 +98,22 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <button
-            className="btn btn-xs"
+            className="btn btn-xs btn-primary"
+            onClick={handleOpenSuite}
+            aria-label="Open Option Chain, Live Options Charts, and OI Charts"
+            title="Open Option Chain, Live Options Charts & OI Charts (skips already-open tabs)"
+          >
+            <LayoutGrid size={12} aria-hidden="true" />
+            <span>3 Tabs</span>
+          </button>
+          <button
+            className="btn btn-icon"
             onClick={handleLoadExpiries}
             disabled={!market}
+            aria-label="Fetch full multi-expiry chain via open Sensibull tab"
             title="Fetch full multi-expiry chain via open Sensibull tab"
           >
             <DownloadCloud size={12} aria-hidden="true" />
-            <span>Expiries</span>
           </button>
           <button
             className="btn btn-icon"
@@ -183,8 +202,13 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
           </div>
         </>
       ) : (
-        <div className="muted" style={{ fontSize: 11 }}>
-          Open Sensibull Option Chain, Live Charts, or OI Charts to stream live data.
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <span className="muted" style={{ fontSize: 11 }}>
+            Open all 3 core Sensibull tabs to stream full live data.
+          </span>
+          <button className="btn btn-xs btn-primary" onClick={handleOpenSuite}>
+            <LayoutGrid size={11} aria-hidden="true" /> Open All 3 Tabs
+          </button>
         </div>
       )}
     </header>
