@@ -19,7 +19,6 @@ interface PayoffChartProps {
   maxPain?: number | null;
   expectedMove1Sd?: number | null;
   height?: number;
-  isLight?: boolean;
 }
 
 export function PayoffChart({
@@ -33,8 +32,7 @@ export function PayoffChart({
   maxPain,
   expectedMove1Sd,
   height = 250,
-  isLight = false,
-}: PayoffChartProps) {
+  }: PayoffChartProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const instRef = useRef<echarts.ECharts | null>(null);
 
@@ -55,8 +53,8 @@ export function PayoffChart({
     const chart = instRef.current;
     if (!chart || curve.length === 0) return;
 
-    const textColor = isLight ? '#475569' : '#91a2bc';
-    const gridColor = isLight ? '#e2e8f0' : '#1e2c44';
+    const textColor = '#475569';
+    const gridColor = '#e2e8f0';
     const spots = curve.map((p) => p.spot.toFixed(0));
     const nearestLabel = (val: number) => {
       let bestIdx = 0;
@@ -114,7 +112,7 @@ export function PayoffChart({
       expectedMove1Sd && expectedMove1Sd > 0 && spot > 0
         ? {
             silent: true,
-            itemStyle: { color: isLight ? 'rgba(56,189,248,0.08)' : 'rgba(56,189,248,0.06)' },
+            itemStyle: { color: 'rgba(56,189,248,0.08)' },
             data: [[{ xAxis: nearestLabel(spot - expectedMove1Sd), name: '1σ' }, { xAxis: nearestLabel(spot + expectedMove1Sd) }]],
           }
         : undefined;
@@ -189,9 +187,9 @@ export function PayoffChart({
         grid: { left: 52, right: 16, top: 50, bottom: 26 },
         tooltip: {
           trigger: 'axis',
-          backgroundColor: isLight ? '#ffffff' : '#0f172a',
-          borderColor: isLight ? '#cbd5e1' : '#334155',
-          textStyle: { color: isLight ? '#0f172a' : '#e2e8f0', fontSize: 11 },
+          backgroundColor: '#ffffff',
+          borderColor: '#cbd5e1',
+          textStyle: { color: '#0f172a', fontSize: 11 },
           valueFormatter: (v: unknown) => `₹${Number(v).toLocaleString('en-IN')}`,
         },
         legend: {
@@ -219,7 +217,7 @@ export function PayoffChart({
       },
       true,
     );
-  }, [curve, compareCurve, overlayCurves, spot, breakevens, callWall, putWall, maxPain, expectedMove1Sd, isLight]);
+  }, [curve, compareCurve, overlayCurves, spot, breakevens, callWall, putWall, maxPain, expectedMove1Sd ]);
 
   return <div ref={ref} style={{ width: '100%', height }} />;
 }

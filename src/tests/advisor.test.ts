@@ -28,7 +28,7 @@ function mkChain(expiry: string, T: number, fwd: number, atmIv: number): ExpiryC
       isLiquid: true,
       liquidityWarnings: [],
       source: 'API',
-      updatedAt: 1,
+      updatedAt: Date.UTC(2026, 11, 25, 10, 0, 0),
     };
     puts[k] = {
       underlying: 'NIFTY',
@@ -45,10 +45,10 @@ function mkChain(expiry: string, T: number, fwd: number, atmIv: number): ExpiryC
       isLiquid: true,
       liquidityWarnings: [],
       source: 'API',
-      updatedAt: 1,
+      updatedAt: Date.UTC(2026, 11, 25, 10, 0, 0),
     };
   }
-  return { expiry, atmStrike: fwd, atmIv, futurePrice: fwd, calls, puts, source: 'API', updatedAt: 1 };
+  return { expiry, atmStrike: fwd, atmIv, futurePrice: fwd, calls, puts, source: 'API', updatedAt: Date.UTC(2026, 11, 25, 10, 0, 0) };
 }
 
 describe('Auto-Suggest Advisor & Guardrails', () => {

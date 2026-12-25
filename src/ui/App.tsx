@@ -3,6 +3,8 @@ import {
   Activity,
   BarChart3,
   Compass,
+  Crosshair,
+  FlaskConical,
   Grid3X3,
   History,
   Layers,
@@ -11,6 +13,9 @@ import {
   Settings,
   Sparkles,
   Table2,
+  Target,
+  BookOpen,
+  ShieldAlert,
   Wrench,
   Zap,
 } from 'lucide-react';
@@ -31,6 +36,19 @@ import { BuilderView } from './components/BuilderView';
 import { MatrixView } from './components/MatrixView';
 import { SnapshotsView } from './components/SnapshotsView';
 import { SettingsView } from './components/SettingsView';
+import { SolverView } from './components/SolverView';
+import { JournalView } from './components/JournalView';
+import { ExitRiskView } from './components/ExitRiskView';
+import { FloatingDock } from './components/FloatingDock';
+import { EdgeView } from './components/EdgeView';
+import { BacktestView } from './components/BacktestView';
+import { FirstRunChecklist } from './components/FirstRunChecklist';
+import { evaluateSmartAlerts } from '../engine/smart-alerts';
+import { notifyOnce } from './notify';
+import { getActiveMarket } from '../store/useAppStore';
+import { liveStatus } from '../engine/realtime';
+import { ensurePages } from './auto-open-client';
+import type { AutoOpenStatus } from '../engine/auto-open';
 
 type NavGroupId = 'discover' | 'strategies' | 'build' | 'analytics' | 'settings';
 
@@ -50,6 +68,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'auto', label: 'Auto Brief', icon: Sparkles },
       { id: 'blast', label: 'Gamma Blast', icon: Zap },
       { id: 'universe', label: 'Universe', icon: Radar },
+      { id: 'edge', label: 'Edge Scanner', icon: Crosshair },
     ],
   },
   {
@@ -60,6 +79,7 @@ const NAV_GROUPS: NavGroup[] = [
       { id: 'scan', label: 'Scan', icon: BarChart3 },
       { id: 'detail', label: 'Payoff', icon: LineChart },
       { id: 'compare', label: 'Compare', icon: Layers },
+      { id: 'solver', label: 'Target Solver', icon: Target },
     ],
   },
   {
@@ -78,6 +98,9 @@ const NAV_GROUPS: NavGroup[] = [
     tabs: [
       { id: 'matrix', label: 'Matrix & OI', icon: Grid3X3 },
       { id: 'trends', label: 'Trends', icon: History },
+      { id: 'journal', label: 'Journal', icon: BookOpen },
+      { id: 'exit', label: 'Exit & Risk', icon: ShieldAlert },
+      { id: 'backtest', label: 'Backtest', icon: FlaskConical },
     ],
   },
   {
@@ -103,7 +126,23 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
   const runGeneration = useAppStore((s) => s.runGeneration);
 
   useEffect(() => {
-    void hydrateSettings();
+    void (async () => {
+      await hydrateSettings();
+      // When-needed auto-open on first load (mode/cooldown enforced in SW).
+      void ensurePages({ trigger: 'ui-load' });
+    })();
+    try {
+      chrome.runtime.sendMessage({ type: 'GET_AUTO_OPEN_STATUS' }, (resp) => {
+        if (resp?.autoOpen) useAppStore.getState().setAutoOpenStatus(resp.autoOpen as AutoOpenStatus);
+      });
+      const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+        if (area !== 'local') return;
+        const next = changes['sensiedge-auto-open-status']?.newValue as AutoOpenStatus | undefined;
+        if (next) useAppStore.getState().setAutoOpenStatus(next);
+      };
+      chrome.storage?.onChanged?.addListener(onStorage);
+      // cleanup registered below via return of main effect is separate; listener is app-lifetime
+    } catch { /* outside extension */ }
     let port: chrome.runtime.Port | null = null;
     try {
       port = chrome.runtime.connect({ name: 'sensiedge-ui' });
@@ -123,9 +162,65 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
     };
   }, [hydrateSettings, setHub]);
 
+  // Overlay integration: consume pending tab requested from Sensibull-page dock.
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', settings.theme);
-  }, [settings.theme]);
+    try {
+      void chrome.storage?.local?.get?.('sensiedge-pending-tab').then((res) => {
+        const tab = res?.['sensiedge-pending-tab'] as ActiveTab | undefined;
+        if (tab) {
+          setActiveTab(tab);
+          void chrome.storage?.local?.remove?.('sensiedge-pending-tab');
+        }
+      }).catch(() => {});
+    } catch { /* outside extension */ }
+  }, [setActiveTab]);
+
+  // Publish real gate state for the overlay (never fabricated there).
+  const hub = useAppStore((s) => s.hub);
+  const strategies = useAppStore((s) => s.strategies);
+  const selectedStrategyId = useAppStore((s) => s.selectedStrategyId);
+  useEffect(() => {
+    const market = getActiveMarket(hub);
+    const live = liveStatus(market, Date.now(), settings.profit.freshnessMaxAgeSec);
+    const selected = strategies.find((s) => s.id === selectedStrategyId) ?? null;
+    const gatesPass = Boolean(selected) && live.status === 'LIVE' && !settings.profit.alertsPaused;
+    try {
+      void chrome.storage?.local?.set?.({
+        'sensiedge-dock-state': {
+          updatedAt: Date.now(),
+          verdict: live.status === 'LIVE' ? (selected ? 'MODERATE' : null) : 'NO_TRADE',
+          topPickLabel: selected && market ? `${market.underlying} ${selected.name}` : null,
+          selected: selected && market
+            ? {
+                name: selected.name,
+                underlying: market.underlying,
+                legs: selected.legs.map((l) => ({
+                  expiry: l.expiry, strike: l.strike, optionType: l.optionType,
+                  action: l.action, lots: l.lots, lotSize: l.lotSize,
+                  entryPrice: l.entryPrice, tradingsymbol: l.tradingsymbol,
+                })),
+              }
+            : null,
+          gatesPass,
+          gateReason: !selected ? 'No strategy selected.' : live.status !== 'LIVE' ? `Data ${live.status}.` : settings.profit.alertsPaused ? 'Kill switch paused.' : '',
+          alertsPaused: settings.profit.alertsPaused,
+          killSwitchBlocked: settings.profit.alertsPaused,
+        },
+        'sensiedge-alerts-paused': settings.profit.alertsPaused,
+      });
+    } catch { /* outside extension */ }
+  }, [hub, strategies, selectedStrategyId, settings.profit]);
+
+  // Smart alerts: stale feed / wall break / IV spike (Chrome notifications).
+  const snapshots = useAppStore((s) => s.snapshots);
+  useEffect(() => {
+    if (!hub || !settings.profit.alertsEnabled || settings.profit.alertsPaused) return;
+    const market = getActiveMarket(hub);
+    if (!market) return;
+    for (const a of evaluateSmartAlerts(market, snapshots, Date.now(), settings.profit.freshnessMaxAgeSec)) {
+      notifyOnce(a.key, a.title, a.message, true);
+    }
+  }, [hub, snapshots, settings.profit]);
 
   useEffect(() => {
     if (!settings.autoRefreshSec) return;
@@ -184,9 +279,11 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
           )}
 
           <main className="main-scroll">
+            <FirstRunChecklist />
             {activeTab === 'auto' && <AutoSuggestView />}
             {activeTab === 'blast' && <GammaBlastView />}
             {activeTab === 'universe' && <ScannerView />}
+            {activeTab === 'edge' && <EdgeView />}
             {activeTab === 'scan' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <BiasPanel />
@@ -197,6 +294,10 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
             )}
             {activeTab === 'detail' && <StrategyDetail />}
             {activeTab === 'compare' && <CompareView />}
+            {activeTab === 'solver' && <SolverView />}
+            {activeTab === 'journal' && <JournalView />}
+            {activeTab === 'exit' && <ExitRiskView />}
+            {activeTab === 'backtest' && <BacktestView />}
             {activeTab === 'chain' && <ChainExplorer />}
             {activeTab === 'builder' && <BuilderView />}
             {activeTab === 'matrix' && <MatrixView />}
@@ -247,6 +348,8 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
               <GammaBlastView />
             ) : activeTab === 'universe' ? (
               <ScannerView />
+            ) : activeTab === 'edge' ? (
+              <EdgeView />
             ) : activeTab === 'builder' ? (
               <BuilderView />
             ) : activeTab === 'trends' ? (
@@ -255,6 +358,14 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
               <ChainExplorer />
             ) : activeTab === 'compare' ? (
               <CompareView />
+            ) : activeTab === 'solver' ? (
+              <SolverView />
+            ) : activeTab === 'journal' ? (
+              <JournalView />
+            ) : activeTab === 'exit' ? (
+              <ExitRiskView />
+            ) : activeTab === 'backtest' ? (
+              <BacktestView />
             ) : (
               <StrategyList />
             )}
@@ -266,6 +377,7 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
         </main>
       )}
 
+      <FloatingDock />
       {toast && (
         <div className="toast" role="status" aria-live="polite" aria-atomic="true">
           {toast}

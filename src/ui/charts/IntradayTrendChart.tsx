@@ -8,7 +8,6 @@ interface IntradayTrendChartProps {
   title: string;
   color?: string;
   height?: number;
-  isLight?: boolean;
 }
 
 export function IntradayTrendChart({
@@ -17,8 +16,7 @@ export function IntradayTrendChart({
   title,
   color = '#38bdf8',
   height = 170,
-  isLight = false,
-}: IntradayTrendChartProps) {
+  }: IntradayTrendChartProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const instRef = useRef<echarts.ECharts | null>(null);
 
@@ -38,8 +36,8 @@ export function IntradayTrendChart({
   useEffect(() => {
     const chart = instRef.current;
     if (!chart || rows.length === 0) return;
-    const textColor = isLight ? '#475569' : '#91a2bc';
-    const gridColor = isLight ? '#e2e8f0' : '#1e2c44';
+    const textColor = '#475569';
+    const gridColor = '#e2e8f0';
     const labels = rows.map((r) =>
       new Date(r.ts).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false }),
     );
@@ -52,9 +50,9 @@ export function IntradayTrendChart({
         title: { text: title, left: 6, top: 0, textStyle: { color: textColor, fontSize: 10, fontWeight: 600 } },
         tooltip: {
           trigger: 'axis',
-          backgroundColor: isLight ? '#fff' : '#0f172a',
-          borderColor: isLight ? '#cbd5e1' : '#334155',
-          textStyle: { color: isLight ? '#0f172a' : '#e2e8f0', fontSize: 11 },
+          backgroundColor: '#fff',
+          borderColor: '#cbd5e1',
+          textStyle: { color: '#0f172a', fontSize: 11 },
         },
         xAxis: {
           type: 'category',
@@ -81,7 +79,7 @@ export function IntradayTrendChart({
       },
       true,
     );
-  }, [rows, metric, title, color, isLight]);
+  }, [rows, metric, title, color ]);
 
   return <div ref={ref} style={{ width: '100%', height }} />;
 }

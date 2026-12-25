@@ -22,6 +22,9 @@ export interface SourcedValue<T> {
   source: DataSourceKind;
   updatedAt: number;
   page?: SensibullPageKind;
+  /** Identity stamps for fusion safety (Bundle A freshness gate). */
+  underlying?: string;
+  expiry?: string;
 }
 
 export interface OptionGreeks {
@@ -50,6 +53,12 @@ export interface OptionContract {
   multiplier?: number;
   tickSize?: number;
   ltp: number;
+  /** Executable quote when the source provides it; null/absent = unavailable, never fabricated. */
+  bid?: number | null;
+  ask?: number | null;
+  bidQty?: number | null;
+  askQty?: number | null;
+  quoteUpdatedAt?: number;
   ltpChange?: number | null;
   intrinsicForward?: number | null;
   oi: number; // raw units (shares/contracts)

@@ -21,8 +21,10 @@ import { BUILTIN_PLAYBOOKS, applyPlaybook, type StrategyPlaybook } from '../engi
 import { DEFAULT_WATCHLIST_CONFIG, type EventRiskFlag, type WatchlistConfig } from '../engine/watchlist';
 import { STRATEGY_FAMILIES } from '../engine/templates';
 import { generateRankedStrategies } from '../engine/generator';
+import { normalizeAutoOpenSettings, type AutoOpenStatus } from '../engine/auto-open';
+import { DEFAULT_PROFIT_SETTINGS } from '../types/strategy';
 
-export type ActiveTab = 'auto' | 'blast' | 'universe' | 'scan' | 'detail' | 'compare' | 'chain' | 'builder' | 'matrix' | 'trends' | 'settings';
+export type ActiveTab = 'auto' | 'blast' | 'universe' | 'scan' | 'detail' | 'compare' | 'solver' | 'chain' | 'builder' | 'matrix' | 'trends' | 'journal' | 'exit' | 'edge' | 'backtest' | 'settings';
 
 export const DEFAULT_FILTERS: GeneratorFilters = {
   mode: 'auto',
@@ -47,6 +49,9 @@ export const DEFAULT_FILTERS: GeneratorFilters = {
   minOi: 0,
   minVolume: 0,
   maxResults: 24,
+  maxSpreadPct: 20,
+  maxQuoteAgeSec: 120,
+  freshnessMaxAgeSec: 30,
   weights: {
     pop: 25,
     romEv: 25,
@@ -57,11 +62,11 @@ export const DEFAULT_FILTERS: GeneratorFilters = {
 };
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {
+  profit: { ...DEFAULT_PROFIT_SETTINGS, autoOpen: { ...DEFAULT_PROFIT_SETTINGS.autoOpen } },
   pricing: DEFAULT_PRICING_CONFIG,
   charges: DEFAULT_CHARGES_CONFIG,
   margin: DEFAULT_MARGIN_CONFIG,
   freezeQtyMap: DEFAULT_FREEZE_QTY_MAP,
-  theme: 'dark',
   throttleMs: 1000,
   autoRefreshSec: 0,
 };
@@ -70,6 +75,8 @@ interface AppStore {
   hub: HubStateSnapshot | null;
   activeTab: ActiveTab;
   isGenerating: boolean;
+  scanProgress: { scanning: boolean; done: number; total: number };
+  setScanProgress: (p: { scanning: boolean; done: number; total: number }) => void;
   lastScanTickCount: number;
   lastScanAt: number | null;
   evaluatedCount: number;
@@ -90,6 +97,8 @@ interface AppStore {
   customPlaybooks: StrategyPlaybook[];
   activePlaybookId: string | null;
   toast: string | null;
+  autoOpenStatus: AutoOpenStatus | null;
+  setAutoOpenStatus: (s: AutoOpenStatus | null) => void;
 
   setHub: (hub: HubStateSnapshot) => void;
   setActiveTab: (tab: ActiveTab) => void;
@@ -144,6 +153,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   hub: null,
   activeTab: 'auto',
   isGenerating: false,
+  scanProgress: { scanning: false, done: 0, total: 0 },
+  setScanProgress: (scanProgress) => set({ scanProgress }),
   lastScanTickCount: 0,
   lastScanAt: null,
   evaluatedCount: 0,
@@ -164,6 +175,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   customPlaybooks: [],
   activePlaybookId: null,
   toast: null,
+  autoOpenStatus: null,
+  setAutoOpenStatus: (autoOpenStatus) => set({ autoOpenStatus }),
 
   setHub: (hub) => set({ hub }),
   setActiveTab: (activeTab) => set({ activeTab }),
@@ -232,6 +245,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
         pricing: patch.pricing ? { ...s.settings.pricing, ...patch.pricing } : s.settings.pricing,
         charges: patch.charges ? { ...s.settings.charges, ...patch.charges } : s.settings.charges,
         margin: patch.margin ? { ...s.settings.margin, ...patch.margin } : s.settings.margin,
+        profit: patch.profit
+          ? { ...s.settings.profit, ...patch.profit, autoOpen: normalizeAutoOpenSettings({ ...s.settings.profit.autoOpen, ...(patch.profit.autoOpen ?? {}) }) }
+          : s.settings.profit,
       };
       get().persistSettings(next);
       return { settings: next };
@@ -287,7 +303,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
     const payload = {
       market,
-      filters,
+      filters: {
+        ...filters,
+        freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec,
+        maxSpreadPct: settings.profit.maxSpreadPct,
+        maxQuoteAgeSec: settings.profit.maxQuoteAgeSec,
+      },
       pricing: settings.pricing,
       charges: settings.charges,
       margin: settings.margin,
@@ -356,6 +377,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
               charges: { ...s.settings.charges, ...saved.charges },
               margin: { ...s.settings.margin, ...saved.margin },
               freezeQtyMap: { ...s.settings.freezeQtyMap, ...saved.freezeQtyMap },
+              profit: {
+                ...s.settings.profit,
+                ...(saved.profit ?? {}),
+                autoOpen: normalizeAutoOpenSettings((saved.profit as { autoOpen?: unknown } | undefined)?.autoOpen),
+              },
             }
           : s.settings,
         sizingConfig: v3?.sizingConfig ? { ...s.sizingConfig, ...v3.sizingConfig } : s.sizingConfig,

@@ -13,8 +13,12 @@ import { analyzeMarketBias } from './bias';
 import { analyzeStrategy } from './payoff';
 import { enumerateCandidates } from './templates';
 import { buildExpiryVolSmile, type ExpiryVolSmile } from './vol-surface';
+import { assessFreshness, type FreshnessAssessment } from './freshness';
+import { spreadPct as contractSpreadPct } from './executable-pricing';
 
 export interface GenerationRequest {
+  /** Journal-proven negative-expectancy family score penalties (n>=30 only). */
+  familyScorePenalty?: Record<string, number>;
   market: UnderlyingMarketState;
   filters: GeneratorFilters;
   pricing: PricingConfig;
@@ -24,6 +28,7 @@ export interface GenerationRequest {
 }
 
 export interface GenerationResult {
+  gate?: FreshnessAssessment;
   bias: MarketBiasReport;
   strategies: RankedStrategy[];
   evaluatedCount: number;
@@ -124,7 +129,11 @@ function computeScore(
     analytics.maxProfit && analytics.maxProfit > 0
       ? (analytics.charges.total / analytics.maxProfit) * 100
       : 5;
-  const liquidityCost = clamp(100 - avgWarnings * 20 - chargeDragPct * 2.5);
+  const avgSpread = analytics.execution?.avgSpreadPct ?? null;
+  const spreadPenalty = avgSpread === null ? 6 : avgSpread * 2.2;
+  if (avgSpread !== null && avgSpread > 5) notes.push(`Wide spreads avg ${avgSpread.toFixed(1)}% — entry quality ${analytics.execution?.grade}`);
+  if (analytics.execution && analytics.execution.executableCoveragePct === 0) notes.push('LTP-priced: no bid/ask captured, verify spreads');
+  const liquidityCost = clamp(100 - avgWarnings * 20 - chargeDragPct * 2.5 - spreadPenalty);
 
   const w = filters.weights;
   const wSum = w.pop + w.romEv + w.oiSafety + w.greeksQuality + w.liquidityCost || 1;
@@ -161,6 +170,10 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
   if (!primaryExp) {
     return { bias, strategies: [], evaluatedCount: 0, filteredOutCount: 0, generatedAt: nowMs };
   }
+  const gate = assessFreshness(market, nowMs, filters.freshnessMaxAgeSec ?? 30, primaryExp);
+  if (!gate.ok) {
+    return { gate, bias, strategies: [], evaluatedCount: 0, filteredOutCount: 0, generatedAt: nowMs };
+  }
 
   const primary = market.chains[primaryExp];
   const secondaryExp =
@@ -173,6 +186,10 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
 
   const validCheck = (c: OptionContract): boolean => {
     if (!Number.isFinite(c.ltp) || c.ltp < filters.minLtp) return false;
+    const sp = contractSpreadPct(c);
+    if (sp !== null && filters.maxSpreadPct > 0 && sp > filters.maxSpreadPct) return false;
+    const quoteTs = c.quoteUpdatedAt ?? c.updatedAt;
+    if (filters.maxQuoteAgeSec > 0 && quoteTs > 0 && nowMs - quoteTs > filters.maxQuoteAgeSec * 1000) return false;
     if (filters.skipBlockedStrikes && c.isBlocked) return false;
     if (filters.enforceLiquidity) {
       if (!c.isLiquid) return false;
@@ -258,6 +275,11 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
     }
 
     const score = computeScore(cand, analytics, bias, filters);
+    const penalty = req.familyScorePenalty?.[cand.family] ?? 0;
+    if (penalty > 0) {
+      score.total = Math.max(0, Math.round((score.total - penalty) * 10) / 10);
+      score.notes = [`Journal demotion −${penalty.toFixed(0)} (proven negative expectancy)`, ...score.notes].slice(0, 3);
+    }
     const id = `${cand.family}-${cand.legs.map((l) => `${l.expiry}:${l.strike}${l.optionType}${l.action[0]}${l.lots}`).join('|')}`;
     scored.push({
       id,
@@ -285,6 +307,7 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
   }
 
   return {
+    gate,
     bias,
     strategies: diverse,
     evaluatedCount: candidates.length,

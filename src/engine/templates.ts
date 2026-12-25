@@ -1,5 +1,6 @@
 import type { ExpiryChainData, OptionContract } from '../types/market';
 import type { StrategyFamilyId, StrategyLeg } from '../types/strategy';
+import { executableEntryPrice, suggestedLimitPrice } from './executable-pricing';
 
 export interface StrategyFamilyMeta {
   id: StrategyFamilyId;
@@ -51,6 +52,7 @@ export function contractToLeg(
   fallbackIv: number,
   idx: number,
 ): StrategyLeg {
+  const exec = executableEntryPrice(c, action);
   return {
     id: `${c.expiry}-${c.strike}-${c.optionType}-${action}-${idx}`,
     underlying: c.underlying,
@@ -61,8 +63,15 @@ export function contractToLeg(
     action,
     lots,
     lotSize: c.lotSize,
-    entryPrice: c.ltp,
+    entryPrice: exec.price,
     currentLtp: c.ltp,
+    bid: c.bid ?? null,
+    ask: c.ask ?? null,
+    midPrice: exec.mid,
+    limitPrice: suggestedLimitPrice(c, action),
+    spreadPct: exec.spreadPct,
+    quoteUpdatedAt: c.quoteUpdatedAt ?? c.updatedAt,
+    priceSource: exec.source,
     iv: c.iv && c.iv > 0 ? c.iv : fallbackIv,
     forwardPrice,
     tradingsymbol: c.tradingsymbol,

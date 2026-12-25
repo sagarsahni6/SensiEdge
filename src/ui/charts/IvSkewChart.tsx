@@ -6,10 +6,9 @@ interface IvSkewChartProps {
   chain: ExpiryChainData | undefined;
   spot: number;
   height?: number;
-  isLight?: boolean;
 }
 
-export function IvSkewChart({ chain, spot, height = 200, isLight = false }: IvSkewChartProps) {
+export function IvSkewChart({ chain, spot, height = 200 }: IvSkewChartProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const instRef = useRef<echarts.ECharts | null>(null);
 
@@ -36,8 +35,8 @@ export function IvSkewChart({ chain, spot, height = 200, isLight = false }: IvSk
       .sort((a, b) => a - b)
       .filter((s) => (spot > 0 ? Math.abs(s - spot) / spot <= 0.08 : true));
 
-    const textColor = isLight ? '#475569' : '#91a2bc';
-    const gridColor = isLight ? '#e2e8f0' : '#1e2c44';
+    const textColor = '#475569';
+    const gridColor = '#e2e8f0';
 
     chart.setOption(
       {
@@ -45,9 +44,9 @@ export function IvSkewChart({ chain, spot, height = 200, isLight = false }: IvSk
         grid: { left: 42, right: 12, top: 26, bottom: 26 },
         tooltip: {
           trigger: 'axis',
-          backgroundColor: isLight ? '#fff' : '#0f172a',
-          borderColor: isLight ? '#cbd5e1' : '#334155',
-          textStyle: { color: isLight ? '#0f172a' : '#e2e8f0', fontSize: 11 },
+          backgroundColor: '#fff',
+          borderColor: '#cbd5e1',
+          textStyle: { color: '#0f172a', fontSize: 11 },
           valueFormatter: (v: unknown) => (v !== null && v !== undefined ? `${Number(v).toFixed(2)}%` : '—'),
         },
         legend: { top: 2, textStyle: { color: textColor, fontSize: 10 } },
@@ -84,7 +83,7 @@ export function IvSkewChart({ chain, spot, height = 200, isLight = false }: IvSk
       },
       true,
     );
-  }, [chain, spot, isLight]);
+  }, [chain, spot ]);
 
   return <div ref={ref} style={{ width: '100%', height }} />;
 }

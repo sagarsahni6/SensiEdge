@@ -13,6 +13,7 @@ import { formatTradeTicket } from '../../exports/trade-ticket';
 import { openInSensibullBuilder } from '../../exports/builder-bridge';
 import type { VolModel } from '../../types/strategy';
 import { fmtInr } from '../utils/format';
+import { planBasket } from '../../engine/basket-execution';
 
 export function StrategyDetail() {
   const hub = useAppStore((s) => s.hub);
@@ -202,7 +203,6 @@ export function StrategyDetail() {
             maxPain={bias.maxPain}
             expectedMove1Sd={analytics.expectedMove1Sd}
             height={235}
-            isLight={settings.theme === 'light'}
           />
         ) : (
           <>
@@ -218,7 +218,6 @@ export function StrategyDetail() {
               metric={greekMetric}
               spot={spotRef}
               height={215}
-              isLight={settings.theme === 'light'}
             />
           </>
         )}
@@ -362,6 +361,32 @@ export function StrategyDetail() {
           <div>Stamp: <strong>₹{analytics.charges.stampDuty.toFixed(2)}</strong></div>
           <div>GST (18%): <strong>₹{analytics.charges.gst.toFixed(1)}</strong></div>
         </div>
+      </div>
+
+      <div className="card">
+        <div className="card-title"><span>Basket Execution Plan (wings first)</span></div>
+        {(() => {
+          const plan = planBasket(liveLegs, settings.charges, settings.freezeQtyMap);
+          return (
+            <div style={{ fontSize: 11 }}>
+              {plan.steps.map((s) => (
+                <div key={s.legId} className="mono" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <span>{s.order}. {s.label}</span>
+                  <span>limit {s.limitPrice !== null ? `₹${s.limitPrice}` : '—'} ({s.priceSource})</span>
+                  <span>{s.slices} order{s.slices > 1 ? 's' : ''}</span>
+                  <span className="text-muted">{s.reason}</span>
+                </div>
+              ))}
+              <div className="mono" style={{ marginTop: 5 }}>
+                Orders/side {plan.totalOrders} • Charges incl. freeze slicing {fmtInr(plan.slicedCharges)}
+                {plan.slicedCharges !== plan.unslicedCharges ? ` (unsliced ${fmtInr(plan.unslicedCharges)})` : ''}
+              </div>
+              {plan.warnings.map((w) => (
+                <div key={w} className="text-muted" style={{ fontSize: 10 }}>{w}</div>
+              ))}
+            </div>
+          );
+        })()}
       </div>
 
       <div className="card">

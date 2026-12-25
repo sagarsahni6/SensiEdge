@@ -5,10 +5,9 @@ import type { TermStructureSummary } from '../../engine/vol-surface';
 interface IvTermChartProps {
   term: TermStructureSummary;
   height?: number;
-  isLight?: boolean;
 }
 
-export function IvTermChart({ term, height = 180, isLight = false }: IvTermChartProps) {
+export function IvTermChart({ term, height = 180 }: IvTermChartProps) {
   const ref = useRef<HTMLDivElement | null>(null);
   const instRef = useRef<echarts.ECharts | null>(null);
 
@@ -28,8 +27,8 @@ export function IvTermChart({ term, height = 180, isLight = false }: IvTermChart
   useEffect(() => {
     const chart = instRef.current;
     if (!chart || term.points.length === 0) return;
-    const textColor = isLight ? '#475569' : '#91a2bc';
-    const gridColor = isLight ? '#e2e8f0' : '#1e2c44';
+    const textColor = '#475569';
+    const gridColor = '#e2e8f0';
 
     chart.setOption(
       {
@@ -37,9 +36,9 @@ export function IvTermChart({ term, height = 180, isLight = false }: IvTermChart
         grid: { left: 42, right: 12, top: 24, bottom: 26 },
         tooltip: {
           trigger: 'axis',
-          backgroundColor: isLight ? '#fff' : '#0f172a',
-          borderColor: isLight ? '#cbd5e1' : '#334155',
-          textStyle: { color: isLight ? '#0f172a' : '#e2e8f0', fontSize: 11 },
+          backgroundColor: '#fff',
+          borderColor: '#cbd5e1',
+          textStyle: { color: '#0f172a', fontSize: 11 },
           valueFormatter: (v: unknown) => `${Number(v).toFixed(2)}%`,
         },
         xAxis: {
@@ -69,7 +68,7 @@ export function IvTermChart({ term, height = 180, isLight = false }: IvTermChart
       },
       true,
     );
-  }, [term, isLight]);
+  }, [term ]);
 
   return <div ref={ref} style={{ width: '100%', height }} />;
 }

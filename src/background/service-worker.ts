@@ -1,11 +1,33 @@
 import type { PortBroadcastMessage, RuntimeRequest, RuntimeResponse } from '../types/messages';
+import { builderGate, isOverlayAction, isSensibullSenderUrl, overlayStatusLabel, validateBuilderLegs, type DockState } from '../engine/overlay-gate';
 import { MultiTabStateHub } from './state-hub';
+import {
+  AUTO_OPEN_COOLDOWN_MS,
+  AUTO_OPEN_PAGE_LABELS,
+  cooldownKey,
+  dedupeInFlight,
+  emptyAutoOpenStatus,
+  normalizeAutoOpenSettings,
+  planAutoOpen,
+  resyncCooldownKey,
+  sanitizeSymbol,
+  type AutoOpenCooldowns,
+  type AutoOpenPageKind,
+  type AutoOpenStatus,
+  type AutoOpenTabLike,
+  type AutoOpenTrigger,
+  type ManagedAutoOpenTab,
+} from '../engine/auto-open';
+import type { AutoOpenSettings } from '../types/strategy';
 import {
   clearSnapshots,
   computeDeltas,
   getBlastSignalStats,
   getSnapshots,
   logBlastSignal,
+  logJournalEntries,
+  getJournalEntries,
+  closeJournalEntry,
   recordMarketSnapshot,
   updateBlastOutcomes,
 } from './snapshot-db';
@@ -39,6 +61,333 @@ function scheduleBroadcast(): void {
   broadcastTimer = setTimeout(flushBroadcast, THROTTLE_MS);
 }
 
+
+// ---------------------------------------------------------------------------
+// Auto-open important Sensibull pages (ensure-pages engine)
+// Background tabs only, exact allowlist via engine/auto-open planner,
+// extension-managed tab reuse, 5m anti-spam cooldowns, in-flight dedupe.
+// Builder is never auto-opened. No new permissions (tabs + storage exist).
+// ---------------------------------------------------------------------------
+const AUTO_OPEN_MANAGED_KEY = 'sensiedge-auto-open-managed';
+const AUTO_OPEN_COOLDOWN_KEY = 'sensiedge-auto-open-cooldowns';
+const AUTO_OPEN_STATUS_KEY = 'sensiedge-auto-open-status';
+const SETTINGS_KEY = 'sensiedge_settings_v1';
+const SENSIBULL_TAB_URLS = [
+  'https://web.sensibull.com/*',
+  'https://sensibull.zerodha.com/*',
+  'https://sensibull.angelbroking.com/*',
+  'https://sensibull.upstox.com/*',
+  'https://sensibull.icicidirect.com/*',
+];
+const autoOpenInFlight = new Map<string, Promise<{ status: AutoOpenStatus; message: string }>>();
+
+function sessionStorage(): chrome.storage.StorageArea {
+  // Managed tab IDs are session-scoped when available; local fallback is
+  // pruned against live tabs on every ensure run.
+  return (chrome.storage as unknown as { session?: chrome.storage.StorageArea }).session ?? chrome.storage.local;
+}
+
+async function readAutoOpenConfig(): Promise<{ autoOpen: AutoOpenSettings; freshnessMaxAgeSec: number }> {
+  try {
+    const res = await chrome.storage.local.get(SETTINGS_KEY);
+    const saved = res?.[SETTINGS_KEY] as { profit?: { autoOpen?: unknown; freshnessMaxAgeSec?: number } } | undefined;
+    return {
+      autoOpen: normalizeAutoOpenSettings(saved?.profit?.autoOpen),
+      freshnessMaxAgeSec:
+        typeof saved?.profit?.freshnessMaxAgeSec === 'number' ? saved.profit.freshnessMaxAgeSec : 30,
+    };
+  } catch {
+    return { autoOpen: normalizeAutoOpenSettings(undefined), freshnessMaxAgeSec: 30 };
+  }
+}
+
+async function loadManagedTabs(): Promise<ManagedAutoOpenTab[]> {
+  try {
+    const res = await sessionStorage().get(AUTO_OPEN_MANAGED_KEY);
+    const raw = res?.[AUTO_OPEN_MANAGED_KEY];
+    return Array.isArray(raw) ? (raw as ManagedAutoOpenTab[]) : [];
+  } catch {
+    return [];
+  }
+}
+async function saveManagedTabs(managed: ManagedAutoOpenTab[]): Promise<void> {
+  try {
+    await sessionStorage().set({ [AUTO_OPEN_MANAGED_KEY]: managed });
+  } catch { /* storage unavailable */ }
+}
+async function loadCooldowns(): Promise<AutoOpenCooldowns> {
+  try {
+    const res = await chrome.storage.local.get(AUTO_OPEN_COOLDOWN_KEY);
+    const raw = res?.[AUTO_OPEN_COOLDOWN_KEY];
+    return raw && typeof raw === 'object' ? (raw as AutoOpenCooldowns) : {};
+  } catch {
+    return {};
+  }
+}
+async function saveCooldowns(cooldowns: AutoOpenCooldowns): Promise<void> {
+  try {
+    await chrome.storage.local.set({ [AUTO_OPEN_COOLDOWN_KEY]: cooldowns });
+  } catch { /* ignore */ }
+}
+async function saveAutoOpenStatus(status: AutoOpenStatus): Promise<void> {
+  try {
+    await chrome.storage.local.set({ [AUTO_OPEN_STATUS_KEY]: status });
+  } catch { /* ignore */ }
+}
+async function loadAutoOpenStatus(): Promise<AutoOpenStatus | null> {
+  try {
+    const res = await chrome.storage.local.get(AUTO_OPEN_STATUS_KEY);
+    const raw = res?.[AUTO_OPEN_STATUS_KEY] as AutoOpenStatus | undefined;
+    return raw && typeof raw === 'object' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+async function querySensibullTabs(): Promise<AutoOpenTabLike[]> {
+  const tabs = await chrome.tabs.query({ url: SENSIBULL_TAB_URLS });
+  const hubTabs = new Map(hub.getSnapshot().connectedTabs.map((t) => [t.tabId, t]));
+  return tabs.map((t) => ({
+    id: t.id,
+    windowId: t.windowId,
+    url: t.url,
+    active: t.active,
+    discarded: t.discarded,
+    status: t.status,
+    detectedSymbol: t.id ? hubTabs.get(t.id)?.underlying ?? null : null,
+    detectedKind: t.id ? hubTabs.get(t.id)?.page ?? null : null,
+  }));
+}
+
+function stalePageKinds(symbol: string, freshnessMaxAgeSec: number): AutoOpenPageKind[] {
+  if (freshnessMaxAgeSec <= 0) return [];
+  const snap = hub.getSnapshot();
+  const market = snap.underlyings[symbol];
+  const kinds: AutoOpenPageKind[] = ['option-chain', 'live-options-charts', 'open-interest', 'positions'];
+  return kinds.filter((kind) => {
+    const src = market?.sources.find((x) => x.page === kind);
+    // Positions capture is sparse; only resync when we have seen it before.
+    if (!src) return kind !== 'positions';
+    return Date.now() - src.lastUpdatedAt > freshnessMaxAgeSec * 1000;
+  });
+}
+
+function hubChainIsLive(symbol: string, freshnessMaxAgeSec: number): boolean {
+  const market = hub.getSnapshot().underlyings[symbol];
+  if (!market) return false;
+  const maxAgeMs = (freshnessMaxAgeSec > 0 ? freshnessMaxAgeSec : 30) * 1000;
+  return Object.values(market.chains).some((c) => Date.now() - c.updatedAt <= maxAgeMs);
+}
+
+interface EnsureOptions {
+  underlying?: string;
+  trigger: AutoOpenTrigger;
+  manual?: boolean;
+  manualScope?: 'configured' | 'core-suite';
+  includePositions?: boolean;
+  waitForLiveMs?: number;
+  windowId?: number;
+}
+
+async function ensureSensibullPagesInner(
+  opts: EnsureOptions,
+): Promise<{ status: AutoOpenStatus; message: string }> {
+  const { autoOpen, freshnessMaxAgeSec } = await readAutoOpenConfig();
+  const symbol =
+    sanitizeSymbol(opts.underlying) ?? sanitizeSymbol(hub.getSnapshot().activeUnderlying) ?? 'NIFTY';
+  const now = Date.now();
+  const tabs = await querySensibullTabs();
+  const liveTabIds = new Set(tabs.map((t) => t.id).filter((id): id is number => typeof id === 'number'));
+  let managed = (await loadManagedTabs()).filter((m) => liveTabIds.has(m.tabId));
+  const cooldowns = await loadCooldowns();
+  for (const [k, until] of Object.entries(cooldowns)) {
+    if (until <= now) delete cooldowns[k];
+  }
+
+  const plan = planAutoOpen({
+    settings: autoOpen,
+    symbol,
+    tabs,
+    managed,
+    cooldowns,
+    nowMs: now,
+    trigger: opts.trigger,
+    manual: opts.manual,
+    manualScope: opts.manualScope,
+    includePositions: opts.includePositions,
+    staleKinds: stalePageKinds(symbol, freshnessMaxAgeSec),
+  });
+
+  const status: AutoOpenStatus = {
+    ...emptyAutoOpenStatus(autoOpen),
+    symbol,
+    updatedAt: now,
+    lastMessage: plan.message,
+  };
+
+  if (!plan.enabled || plan.desired.length === 0) {
+    // Still report what is missing for UX, without opening anything.
+    const dry = planAutoOpen({
+      settings: autoOpen, symbol, tabs, managed, cooldowns, nowMs: now,
+      trigger: 'manual', manual: true, manualScope: opts.manualScope,
+      includePositions: opts.includePositions,
+    });
+    status.missing = dry.missing;
+    status.missingLabels = dry.missing.map((k) => AUTO_OPEN_PAGE_LABELS[k]);
+    await saveManagedTabs(managed);
+    await saveCooldowns(cooldowns);
+    await saveAutoOpenStatus(status);
+    return { status, message: status.lastMessage };
+  }
+
+  const openedKinds = new Set<AutoOpenPageKind>();
+  let didWork = false;
+
+  for (const action of plan.actions) {
+    const label = AUTO_OPEN_PAGE_LABELS[action.kind];
+    try {
+      if (action.type === 'reuse') {
+        status.reused.push(label);
+      } else if (action.type === 'suppressed' || action.type === 'disabled') {
+        status.suppressed.push(`${label}: ${action.reason}`);
+      } else if (action.type === 'resync') {
+        didWork = true;
+        cooldowns[resyncCooldownKey(action.kind, symbol)] = now + AUTO_OPEN_COOLDOWN_MS;
+        if (action.discarded) {
+          await chrome.tabs.reload(action.tabId);
+          status.reused.push(`${label} (discarded tab reloaded)`);
+        } else {
+          const ok = await new Promise<boolean>((resolve) => {
+            chrome.tabs.sendMessage(action.tabId, { type: 'FORCE_DOM_SNAPSHOT' }, () => {
+              resolve(!chrome.runtime.lastError);
+            });
+          });
+          if (ok) status.reused.push(`${label} (resync requested)`);
+          else {
+            status.lastError = `${label} tab did not answer resync; data remains STALE/UNAVAILABLE.`;
+            status.suppressed.push(`${label}: resync unanswered`);
+          }
+        }
+      } else if (action.type === 'open') {
+        didWork = true;
+        let created: chrome.tabs.Tab;
+        try {
+          created = await chrome.tabs.create({
+            url: action.url, active: false, pinned: action.pinned,
+            ...(opts.windowId ? { windowId: opts.windowId } : {}),
+          });
+        } catch {
+          created = await chrome.tabs.create({ url: action.url, active: false, pinned: action.pinned });
+        }
+        if (created.id) {
+          managed = [
+            ...managed.filter((m) => m.tabId !== created.id),
+            { tabId: created.id, kind: action.kind, symbol, openedAt: Date.now() },
+          ];
+        }
+        openedKinds.add(action.kind);
+        status.opened.push(label);
+      } else if (action.type === 'navigate-managed') {
+        didWork = true;
+        await chrome.tabs.update(action.tabId, { url: action.url, pinned: action.pinned });
+        managed = managed.map((m) =>
+          m.tabId === action.tabId ? { ...m, kind: action.kind, symbol, openedAt: Date.now() } : m,
+        );
+        openedKinds.add(action.kind);
+        status.opened.push(`${label} (managed tab reused)`);
+      }
+    } catch (err) {
+      cooldowns[cooldownKey(action.kind, symbol)] = Date.now() + AUTO_OPEN_COOLDOWN_MS;
+      status.lastError = `${label}: ${String(err instanceof Error ? err.message : err)}`;
+      status.suppressed.push(`${label}: open failed, cooling down 5m`);
+    }
+  }
+
+  status.missing = plan.missing.filter((k) => !openedKinds.has(k));
+  status.missingLabels = status.missing.map((k) => AUTO_OPEN_PAGE_LABELS[k]);
+  status.lastMessage =
+    status.opened.length > 0
+      ? `Opening ${status.opened.join(', ')} for ${symbol} in background tab(s)…`
+      : plan.message;
+  status.updatedAt = Date.now();
+  await saveManagedTabs(managed);
+  await saveCooldowns(cooldowns);
+  await saveAutoOpenStatus(status);
+
+  const waitMs = Math.max(0, Math.min(opts.waitForLiveMs ?? 0, 20_000));
+  if (waitMs > 0 && didWork && !hubChainIsLive(symbol, freshnessMaxAgeSec)) {
+    status.waitingForLive = true;
+    status.lastMessage = `${status.lastMessage} Waiting for LIVE ${symbol} data…`;
+    status.updatedAt = Date.now();
+    await saveAutoOpenStatus(status);
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline && !hubChainIsLive(symbol, freshnessMaxAgeSec)) {
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    status.waitingForLive = false;
+    status.lastMessage = hubChainIsLive(symbol, freshnessMaxAgeSec)
+      ? `${symbol} feed is LIVE.`
+      : `Opened pages, but ${symbol} data is still STALE/UNAVAILABLE — NO-TRADE until the feed arrives. Check Sensibull login/tabs.`;
+    status.updatedAt = Date.now();
+    await saveAutoOpenStatus(status);
+  }
+
+  autoOpenSnapshotCache = null;
+  return { status, message: status.lastMessage };
+}
+
+function ensureSensibullPages(
+  opts: EnsureOptions,
+): Promise<{ status: AutoOpenStatus; message: string }> {
+  const symbol =
+    sanitizeSymbol(opts.underlying) ?? sanitizeSymbol(hub.getSnapshot().activeUnderlying) ?? 'NIFTY';
+  const key = [
+    symbol,
+    opts.manual || opts.trigger === 'manual' || opts.trigger === 'open-suite' ? 'manual' : 'auto',
+    opts.manualScope ?? 'configured',
+    opts.includePositions || opts.trigger === 'exit-risk' ? 'positions' : 'core',
+  ].join(':');
+  return dedupeInFlight(autoOpenInFlight, key, () => ensureSensibullPagesInner(opts));
+}
+
+let autoOpenSnapshotCache: { at: number; symbol: string; status: AutoOpenStatus } | null = null;
+async function autoOpenStatusSnapshot(underlying?: string): Promise<AutoOpenStatus> {
+  const cacheSymbol =
+    sanitizeSymbol(underlying) ?? sanitizeSymbol(hub.getSnapshot().activeUnderlying) ?? 'NIFTY';
+  if (
+    autoOpenSnapshotCache &&
+    autoOpenSnapshotCache.symbol === cacheSymbol &&
+    Date.now() - autoOpenSnapshotCache.at < 5_000
+  ) {
+    return autoOpenSnapshotCache.status;
+  }
+  const { autoOpen } = await readAutoOpenConfig();
+  const persisted = await loadAutoOpenStatus();
+  const symbol =
+    sanitizeSymbol(underlying) ?? sanitizeSymbol(hub.getSnapshot().activeUnderlying) ?? 'NIFTY';
+  try {
+    const tabs = await querySensibullTabs();
+    const managed = await loadManagedTabs();
+    const dry = planAutoOpen({
+      settings: autoOpen, symbol, tabs, managed, cooldowns: {}, nowMs: Date.now(),
+      trigger: 'manual', manual: true,
+    });
+    const snapshot: AutoOpenStatus = {
+      ...(persisted ?? emptyAutoOpenStatus(autoOpen)),
+      mode: autoOpen.mode,
+      enabled: autoOpen.mode !== 'off',
+      symbol,
+      missing: dry.missing,
+      missingLabels: dry.missing.map((k) => AUTO_OPEN_PAGE_LABELS[k]),
+      updatedAt: persisted?.updatedAt ?? Date.now(),
+    };
+    autoOpenSnapshotCache = { at: Date.now(), symbol, status: snapshot };
+    return snapshot;
+  } catch {
+    return persisted ?? { ...emptyAutoOpenStatus(autoOpen), symbol };
+  }
+}
+
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'sensiedge-ui') return;
   ports.add(port);
@@ -56,6 +405,15 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   hub.removeTab(tabId);
   scheduleBroadcast();
+  void (async () => {
+    const managed = await loadManagedTabs();
+    const closed = managed.find((m) => m.tabId === tabId);
+    if (!closed) return;
+    await saveManagedTabs(managed.filter((m) => m.tabId !== tabId));
+    const cooldowns = await loadCooldowns();
+    cooldowns[cooldownKey(closed.kind, closed.symbol)] = Date.now() + AUTO_OPEN_COOLDOWN_MS;
+    await saveCooldowns(cooldowns);
+  })().catch(() => {});
 });
 
 async function refreshAllSensibullTabs(): Promise<void> {
@@ -79,6 +437,10 @@ async function refreshAllSensibullTabs(): Promise<void> {
 
 chrome.runtime.onInstalled.addListener(() => {
   void refreshAllSensibullTabs();
+  void ensureSensibullPages({ trigger: 'startup' }).catch(() => {});
+});
+chrome.runtime.onStartup?.addListener(() => {
+  void ensureSensibullPages({ trigger: 'startup' }).catch(() => {});
 });
 
 chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendResponse) => {
@@ -89,8 +451,17 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
   // and must come from an extension page (side panel / dashboard), never
   // from a web/file page context.
   const fromExtensionPage = (sender.url ?? '').startsWith('chrome-extension://');
+  const fromOverlay =
+    (rawMsg.type === 'OVERLAY_STATUS' || rawMsg.type === 'OVERLAY_ACTION') &&
+    !!sender.tab?.id &&
+    isSensibullSenderUrl(sender.url ?? sender.tab?.url);
   if (rawMsg.type === 'INGEST') {
     if (!sender.tab?.id) return false;
+  } else if (rawMsg.type === 'OVERLAY_STATUS' || rawMsg.type === 'OVERLAY_ACTION') {
+    if (!fromOverlay && !fromExtensionPage) {
+      sendResponse({ ok: false, error: 'Overlay command rejected: sender is not a Sensibull tab.' } satisfies RuntimeResponse);
+      return false;
+    }
   } else if (!fromExtensionPage) {
     sendResponse({ ok: false, error: 'Command rejected: not from an extension page.' } satisfies RuntimeResponse);
     return false;
@@ -116,6 +487,9 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
 
   if (rawMsg.type === 'SET_ACTIVE_UNDERLYING') {
     hub.setActiveUnderlying(rawMsg.underlying);
+    void ensureSensibullPages({
+      underlying: rawMsg.underlying, trigger: 'symbol-change', windowId: sender.tab?.windowId,
+    }).catch(() => {});
     scheduleBroadcast();
     sendResponse({ ok: true, state: hub.getSnapshot() } satisfies RuntimeResponse);
     return false;
@@ -142,6 +516,24 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
     return true;
   }
 
+  if (rawMsg.type === 'LOG_JOURNAL') {
+    logJournalEntries(rawMsg.entries)
+      .then((saved) => sendResponse({ ok: true, saved } satisfies RuntimeResponse))
+      .catch((err) => sendResponse({ ok: false, error: String(err) } satisfies RuntimeResponse));
+    return true;
+  }
+  if (rawMsg.type === 'GET_JOURNAL') {
+    getJournalEntries(rawMsg.limit ?? 500)
+      .then((journalEntries) => sendResponse({ ok: true, journalEntries } satisfies RuntimeResponse))
+      .catch((err) => sendResponse({ ok: false, error: String(err) } satisfies RuntimeResponse));
+    return true;
+  }
+  if (rawMsg.type === 'CLOSE_JOURNAL') {
+    closeJournalEntry(rawMsg.id, rawMsg.realisedPnl, rawMsg.outcome, rawMsg.exitSpot)
+      .then((fetched) => sendResponse({ ok: true, fetched } satisfies RuntimeResponse))
+      .catch((err) => sendResponse({ ok: false, error: String(err) } satisfies RuntimeResponse));
+    return true;
+  }
   if (rawMsg.type === 'OPEN_DASHBOARD') {
     const url = chrome.runtime.getURL('dashboard.html');
     chrome.tabs.create({ url }, () => {
@@ -151,47 +543,54 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
   }
 
   if (rawMsg.type === 'OPEN_SENSIBULL_SUITE') {
-    const sym = encodeURIComponent((rawMsg.underlying || 'NIFTY').toUpperCase());
-    const targets = [
-      { match: '/option-chain', url: `https://web.sensibull.com/option-chain?tradingsymbol=${sym}` },
-      { match: '/live-options-charts', url: `https://web.sensibull.com/live-options-charts?tradingsymbol=${sym}` },
-      { match: '/open-interest', url: `https://web.sensibull.com/open-interest/oi-change-vs-strike?tradingsymbol=${sym}` },
+    // Explicit 3 Tabs: same deduped ensure engine, manual core-suite scope
+    // (bypasses mode/cooldown, never duplicates, background tabs).
+    ensureSensibullPages({
+      underlying: rawMsg.underlying, trigger: 'open-suite', manual: true,
+      manualScope: 'core-suite', windowId: sender.tab?.windowId,
+    })
+      .then(({ status, message }) =>
+        sendResponse({ ok: true, message, autoOpen: status } satisfies RuntimeResponse),
+      )
+      .catch((err) =>
+        sendResponse({ ok: false, error: String(err instanceof Error ? err.message : err) } satisfies RuntimeResponse),
+      );
+    return true;
+  }
+
+  if (rawMsg.type === 'ENSURE_SENSIBULL_PAGES') {
+    const triggers: AutoOpenTrigger[] = [
+      'ui-load', 'scan', 'auto', 'top5', 'refresh', 'symbol-change',
+      'exit-risk', 'startup', 'manual', 'open-suite',
     ];
+    if (!triggers.includes(rawMsg.trigger)) {
+      sendResponse({ ok: false, error: 'Unknown auto-open trigger.' } satisfies RuntimeResponse);
+      return false;
+    }
+    ensureSensibullPages({
+      underlying: rawMsg.underlying,
+      trigger: rawMsg.trigger,
+      manual: rawMsg.manual,
+      manualScope: rawMsg.manualScope,
+      includePositions: rawMsg.includePositions,
+      waitForLiveMs: rawMsg.waitForLiveMs,
+      windowId: sender.tab?.windowId,
+    })
+      .then(({ status, message }) =>
+        sendResponse({ ok: true, message, autoOpen: status } satisfies RuntimeResponse),
+      )
+      .catch((err) =>
+        sendResponse({ ok: false, error: String(err instanceof Error ? err.message : err) } satisfies RuntimeResponse),
+      );
+    return true;
+  }
 
-    (async () => {
-      const existing = await chrome.tabs.query({
-        currentWindow: true,
-        url: [
-          'https://web.sensibull.com/*',
-          'https://sensibull.zerodha.com/*',
-          'https://sensibull.angelbroking.com/*',
-          'https://sensibull.upstox.com/*',
-          'https://sensibull.icicidirect.com/*',
-        ],
-      });
-
-      let opened = 0;
-      let alreadyOpen = 0;
-      for (const t of targets) {
-        const found = existing.some((tab) => (tab.url ?? '').toLowerCase().includes(t.match));
-        if (found) {
-          alreadyOpen += 1;
-          continue;
-        }
-        await chrome.tabs.create({ url: t.url, active: opened === 0 && existing.length === 0 });
-        opened += 1;
-      }
-
-      const msg =
-        opened === 0
-          ? `All 3 Sensibull tabs are already open.`
-          : alreadyOpen > 0
-            ? `Opened ${opened} missing Sensibull tab${opened > 1 ? 's' : ''} (${alreadyOpen} already open).`
-            : `Opened Option Chain, Live Charts & OI Charts for ${decodeURIComponent(sym)}.`;
-      sendResponse({ ok: true, message: msg } satisfies RuntimeResponse);
-    })().catch((err) => {
-      sendResponse({ ok: false, error: String(err instanceof Error ? err.message : err) } satisfies RuntimeResponse);
-    });
+  if (rawMsg.type === 'GET_AUTO_OPEN_STATUS') {
+    autoOpenStatusSnapshot(rawMsg.underlying)
+      .then((status) => sendResponse({ ok: true, autoOpen: status } satisfies RuntimeResponse))
+      .catch((err) =>
+        sendResponse({ ok: false, error: String(err instanceof Error ? err.message : err) } satisfies RuntimeResponse),
+      );
     return true;
   }
 
@@ -253,9 +652,40 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
   }
 
   if (rawMsg.type === 'SCAN_SYMBOL') {
-    const targetTab = hub.findTabForSymbol();
+    let targetTab = hub.findTabForSymbol();
     if (!targetTab?.tabId || targetTab.tabId < 0) {
-      sendResponse({ ok: false, error: 'Open a live Sensibull tab first to scan symbols.' } satisfies RuntimeResponse);
+      // Explicit scan with no Sensibull tab: auto-open core pages (mode
+      // permitting) and wait bounded time for capture, then retry once.
+      ensureSensibullPages({ trigger: 'scan', waitForLiveMs: 15_000, windowId: sender.tab?.windowId })
+        .catch(() => null)
+        .then(() => {
+          const retryTab = hub.findTabForSymbol();
+          if (!retryTab?.tabId || retryTab.tabId < 0) {
+            sendResponse({
+              ok: false,
+              error: 'No live Sensibull tab yet (auto-open may be OFF/cooling down, or login needed). Open Option Chain or use “Open missing now”.',
+            } satisfies RuntimeResponse);
+            return;
+          }
+          chrome.tabs.sendMessage(
+            retryTab.tabId,
+            { type: 'SCAN_SYMBOL', underlying: rawMsg.underlying },
+            (resp: RuntimeResponse | undefined) => {
+              if (chrome.runtime.lastError) {
+                sendResponse({ ok: false, error: chrome.runtime.lastError.message ?? 'Tab unavailable.' } satisfies RuntimeResponse);
+                return;
+              }
+              sendResponse(resp ?? { ok: false, error: 'Empty scan response.' });
+            },
+          );
+        });
+      return true;
+    }
+    if (!targetTab?.tabId || targetTab.tabId < 0) {
+      sendResponse({
+        ok: false,
+        error: 'No live Sensibull tab yet (auto-open may be OFF/cooling down, or login needed). Open Option Chain or use “Open missing now”.',
+      } satisfies RuntimeResponse);
       return false;
     }
     chrome.tabs.sendMessage(
@@ -393,6 +823,184 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
         fallbackUrl,
         error: `${String(err instanceof Error ? err.message : err)} (Ticket copied to clipboard.)`,
       } satisfies RuntimeResponse);
+    });
+    return true;
+  }
+
+  if (rawMsg.type === 'OVERLAY_STATUS' || rawMsg.type === 'OVERLAY_ACTION') {
+    (async () => {
+      const stored = await chrome.storage.local.get([
+        'sensiedge-dock-state',
+        'sensiedge-scan-progress',
+        'sensiedge-alerts-paused',
+      ]);
+      const dock = (stored['sensiedge-dock-state'] as DockState | undefined) ?? null;
+      const scan = stored['sensiedge-scan-progress'] as
+        | { scanning: boolean; done: number; total: number; updatedAt: number }
+        | undefined;
+      const snap = hub.getSnapshot();
+      const active = snap.activeUnderlying ? snap.underlyings[snap.activeUnderlying] : undefined;
+      const exp = active?.selectedExpiry ?? (active ? Object.keys(active.chains).sort()[0] : undefined);
+      const chainTs = exp && active ? active.chains[exp]?.updatedAt : undefined;
+      const chainAgeSec = chainTs ? Math.max(0, (Date.now() - chainTs) / 1000) : null;
+      const gate = builderGate(dock, Date.now());
+      const status = {
+        label: overlayStatusLabel({
+          chainAgeSec,
+          verdict: dock && Date.now() - dock.updatedAt <= 60_000 ? dock.verdict : null,
+          topPickLabel: dock && Date.now() - dock.updatedAt <= 60_000 ? dock.topPickLabel : null,
+        }),
+        live: chainAgeSec !== null && chainAgeSec <= 30,
+        chainAgeSec,
+        symbol: snap.activeUnderlying,
+        builderEnabled: gate.enabled,
+        builderReason: gate.reason,
+        alertsPaused: Boolean(stored['sensiedge-alerts-paused'] ?? dock?.alertsPaused),
+        killSwitchBlocked: Boolean(dock?.killSwitchBlocked),
+        scan:
+          scan && Date.now() - scan.updatedAt < 120_000
+            ? { scanning: scan.scanning, done: scan.done, total: scan.total }
+            : { scanning: false, done: 0, total: 0 },
+        autoOpen: await autoOpenStatusSnapshot(snap.activeUnderlying ?? undefined),
+      };
+
+      if (rawMsg.type === 'OVERLAY_STATUS') {
+        sendResponse({ ok: true, overlay: status } satisfies RuntimeResponse);
+        return;
+      }
+      if (!isOverlayAction(rawMsg.action)) {
+        sendResponse({ ok: false, error: 'Unknown overlay action.' } satisfies RuntimeResponse);
+        return;
+      }
+      const tabId = sender.tab?.id;
+      const openUiTab = async (pendingTab: string) => {
+        await chrome.storage.local.set({ 'sensiedge-pending-tab': pendingTab });
+        try {
+          if (tabId) await chrome.sidePanel.open({ tabId });
+          return 'Opened SensiEdge side panel.';
+        } catch {
+          await chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') });
+          return 'Opened SensiEdge dashboard (side panel needs toolbar click in this Chrome).';
+        }
+      };
+      switch (rawMsg.action) {
+        case 'open-sidepanel':
+          sendResponse({ ok: true, message: await openUiTab('auto'), overlay: status } satisfies RuntimeResponse);
+          return;
+        case 'open-dashboard':
+          await chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') });
+          sendResponse({ ok: true, message: 'Opened dashboard.', overlay: status } satisfies RuntimeResponse);
+          return;
+        case 'scan-universe': {
+          const ensured = await ensureSensibullPages({
+            trigger: 'scan', waitForLiveMs: 15_000, windowId: sender.tab?.windowId,
+          }).catch(() => null);
+          sendResponse({
+            ok: true,
+            message: `${ensured?.message ?? ''} ${await openUiTab('universe')}`.trim(),
+            overlay: { ...status, autoOpen: ensured?.status ?? status.autoOpen },
+            autoOpen: ensured?.status,
+          } satisfies RuntimeResponse);
+          return;
+        }
+        case 'cancel-scan':
+          await chrome.storage.local.set({ 'sensiedge-scan-cancel': Date.now() });
+          sendResponse({ ok: true, message: 'Scan cancel requested.', overlay: status } satisfies RuntimeResponse);
+          return;
+        case 'top5': {
+          const ensured = await ensureSensibullPages({
+            trigger: 'top5', waitForLiveMs: 15_000, windowId: sender.tab?.windowId,
+          }).catch(() => null);
+          sendResponse({
+            ok: true,
+            message: `${ensured?.message ?? ''} ${await openUiTab('universe')}`.trim(),
+            overlay: { ...status, autoOpen: ensured?.status ?? status.autoOpen },
+            autoOpen: ensured?.status,
+          } satisfies RuntimeResponse);
+          return;
+        }
+        case 'settings':
+          sendResponse({ ok: true, message: await openUiTab('settings'), overlay: status } satisfies RuntimeResponse);
+          return;
+        case 'refresh': {
+          const ensured = await ensureSensibullPages({
+            trigger: 'refresh', windowId: sender.tab?.windowId,
+          }).catch(() => null);
+          await refreshAllSensibullTabs();
+          sendResponse({
+            ok: true,
+            message: ensured?.message ?? 'Resync requested from Sensibull tabs.',
+            overlay: { ...status, autoOpen: ensured?.status ?? status.autoOpen },
+            autoOpen: ensured?.status,
+          } satisfies RuntimeResponse);
+          return;
+        }
+        case 'open-suite': {
+          const ensured = await ensureSensibullPages({
+            trigger: 'open-suite', manual: true, manualScope: 'core-suite',
+            windowId: sender.tab?.windowId,
+          });
+          sendResponse({
+            ok: true, message: ensured.message,
+            overlay: { ...status, autoOpen: ensured.status }, autoOpen: ensured.status,
+          } satisfies RuntimeResponse);
+          return;
+        }
+        case 'open-missing': {
+          const ensured = await ensureSensibullPages({
+            trigger: 'manual', manual: true, manualScope: 'configured',
+            windowId: sender.tab?.windowId,
+          });
+          sendResponse({
+            ok: true, message: ensured.message,
+            overlay: { ...status, autoOpen: ensured.status }, autoOpen: ensured.status,
+          } satisfies RuntimeResponse);
+          return;
+        }
+        case 'toggle-alerts-pause': {
+          const next = !status.alertsPaused;
+          await chrome.storage.local.set({ 'sensiedge-alerts-paused': next });
+          sendResponse({
+            ok: true,
+            message: next ? 'Alerts paused (kill switch).' : 'Alerts resumed.',
+            overlay: { ...status, alertsPaused: next },
+          } satisfies RuntimeResponse);
+          return;
+        }
+        case 'open-builder': {
+          if (!gate.enabled || !dock?.selected || !validateBuilderLegs(dock.selected.legs)) {
+            sendResponse({ ok: false, error: gate.reason } satisfies RuntimeResponse);
+            return;
+          }
+          // Reuse SEND_TO_BUILDER path by forwarding to bridge in a Sensibull tab.
+          const fallbackUrl = `https://web.sensibull.com/option-strategy-builder?instrument_symbol=${encodeURIComponent(dock.selected.underlying)}`;
+          const targetTabId = tabId;
+          if (!targetTabId) {
+            await chrome.tabs.create({ url: fallbackUrl, active: true });
+            sendResponse({ ok: false, error: 'No Sensibull tab to build in.', fallbackUrl } satisfies RuntimeResponse);
+            return;
+          }
+          chrome.tabs.sendMessage(
+            targetTabId,
+            { type: 'BUILD_IN_SENSIBULL', underlying: dock.selected.underlying, legs: dock.selected.legs },
+            (r: RuntimeResponse | undefined) => {
+              if (chrome.runtime.lastError || !r) {
+                sendResponse({ ok: false, error: 'Builder bridge unavailable — reload Sensibull tab once.', fallbackUrl } satisfies RuntimeResponse);
+                return;
+              }
+              if (r.ok && 'url' in r && r.url) {
+                void chrome.tabs.create({ url: r.url, active: true });
+                sendResponse({ ok: true, url: r.url, message: 'Built in Sensibull Builder (no order placed).' } satisfies RuntimeResponse);
+              } else {
+                sendResponse({ ok: false, error: !r.ok ? r.error : 'Builder redirect failed.', fallbackUrl } satisfies RuntimeResponse);
+              }
+            },
+          );
+          return;
+        }
+      }
+    })().catch((err) => {
+      sendResponse({ ok: false, error: String(err instanceof Error ? err.message : err) } satisfies RuntimeResponse);
     });
     return true;
   }

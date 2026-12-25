@@ -115,12 +115,12 @@ export function MatrixView() {
             </button>
           </div>
         </div>
-        <OiProfileChart data={market.oiProfile} spot={spotRef} mode={oiMode} height={220} isLight={settings.theme === 'light'} />
+        <OiProfileChart data={market.oiProfile} spot={spotRef} mode={oiMode} height={220} />
       </div>
 
       <div className="card">
         <div className="card-title"><span>IV Smile / Skew</span></div>
-        <IvSkewChart chain={chain} spot={spotRef} height={200} isLight={settings.theme === 'light'} />
+        <IvSkewChart chain={chain} spot={spotRef} height={200} />
       </div>
 
       <div className="card">
@@ -131,7 +131,7 @@ export function MatrixView() {
             {term.slopePts !== null ? ` (${term.slopePts >= 0 ? '+' : ''}${term.slopePts.toFixed(1)}%)` : ''}
           </span>
         </div>
-        <IvTermChart term={term} height={175} isLight={settings.theme === 'light'} />
+        <IvTermChart term={term} height={175} />
       </div>
     </div>
   );

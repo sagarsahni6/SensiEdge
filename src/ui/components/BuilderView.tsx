@@ -294,7 +294,6 @@ export function BuilderView() {
             spot={spotRef}
             breakevens={analytics.breakevens}
             height={230}
-            isLight={settings.theme === 'light'}
           />
         </div>
       )}
