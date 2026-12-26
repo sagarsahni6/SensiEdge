@@ -395,7 +395,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   persistSettings: (settings) => {
     try {
-      void chrome.storage?.local?.set?.({ [STORAGE_SETTINGS_KEY]: settings });
+      void chrome.storage?.local?.set?.({
+        [STORAGE_SETTINGS_KEY]: settings,
+        'sensiedge-alerts-paused': settings.profit.alertsPaused,
+      });
     } catch {
       // ignore
     }

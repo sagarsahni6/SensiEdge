@@ -37,7 +37,24 @@ function mergeContract(existing: OptionContract | undefined, incoming: OptionCon
   if (incoming.updatedAt < existing.updatedAt - 1000) return existing; // stale tick guard
   const incPri = SOURCE_PRIORITY[incoming.source];
   const exPri = SOURCE_PRIORITY[existing.source];
-  // WS partial tick updates LTP/OI/Volume while preserving API greeks/IV/warnings
+  const hasIncomingQuote =
+    incoming.bid != null && incoming.ask != null && incoming.bid > 0 && incoming.ask >= incoming.bid;
+  const preservedQuote = hasIncomingQuote
+    ? {
+        bid: incoming.bid,
+        ask: incoming.ask,
+        bidQty: incoming.bidQty ?? existing.bidQty,
+        askQty: incoming.askQty ?? existing.askQty,
+        quoteUpdatedAt: incoming.quoteUpdatedAt ?? incoming.updatedAt,
+      }
+    : {
+        bid: existing.bid,
+        ask: existing.ask,
+        bidQty: existing.bidQty,
+        askQty: existing.askQty,
+        quoteUpdatedAt: existing.quoteUpdatedAt,
+      };
+  // Partial WS ticks (and quotes_v2) preserve API greeks/IV/OI/volume/bid-ask when omitted
   if (incoming.source === 'WS' && existing.source !== 'WS') {
     return {
       ...existing,
@@ -45,7 +62,11 @@ function mergeContract(existing: OptionContract | undefined, incoming: OptionCon
       ltpChange: incoming.ltpChange ?? existing.ltpChange,
       oi: incoming.oi > 0 ? incoming.oi : existing.oi,
       oiChange: incoming.oiChange !== 0 ? incoming.oiChange : existing.oiChange,
+      oiChangePct: incoming.oiChangePct ?? existing.oiChangePct,
       volume: incoming.volume > 0 ? incoming.volume : existing.volume,
+      iv: incoming.iv ?? existing.iv,
+      greeks: incoming.greeks ?? existing.greeks,
+      ...preservedQuote,
       source: 'WS',
       updatedAt: incoming.updatedAt,
     };
@@ -54,11 +75,17 @@ function mergeContract(existing: OptionContract | undefined, incoming: OptionCon
     return {
       ...existing,
       ...incoming,
+      ltp: incoming.ltp > 0 ? incoming.ltp : existing.ltp,
+      oi: incoming.oi > 0 ? incoming.oi : existing.oi,
+      oiChange: incoming.oiChange !== 0 ? incoming.oiChange : existing.oiChange,
+      oiChangePct: incoming.oiChangePct ?? existing.oiChangePct,
+      volume: incoming.volume > 0 ? incoming.volume : existing.volume,
       tradingsymbol: incoming.tradingsymbol ?? existing.tradingsymbol,
       token: incoming.token ?? existing.token,
       iv: incoming.iv ?? existing.iv,
       greeks: incoming.greeks ?? existing.greeks,
       intrinsicForward: incoming.intrinsicForward ?? existing.intrinsicForward,
+      ...preservedQuote,
     };
   }
   return existing;
@@ -244,7 +271,16 @@ export class MultiTabStateHub {
       };
     }
     if (ev.positions && ev.positions.length > 0) {
-      state.positions = ev.positions;
+      const grouped = new Map<string, typeof ev.positions>();
+      for (const leg of ev.positions) {
+        const legSym = normalizeSymbol(leg.underlying || sym);
+        const list = grouped.get(legSym) ?? [];
+        list.push({ ...leg, underlying: legSym });
+        grouped.set(legSym, list);
+      }
+      for (const [legSym, legs] of grouped.entries()) {
+        this.ensureSymbol(legSym).positions = legs;
+      }
     }
     if (ev.fiiDii) {
       state.fiiDii = { ...state.fiiDii, ...ev.fiiDii };
@@ -283,8 +319,34 @@ export class MultiTabStateHub {
 
   public setActiveUnderlying(symbol: string): void {
     const sym = normalizeSymbol(symbol);
-    if (this.underlyings[sym]) {
-      this.activeUnderlying = sym;
+    this.ensureSymbol(sym);
+    this.activeUnderlying = sym;
+  }
+
+  public hydrate(snapshot: HubStateSnapshot | null | undefined): void {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    if (!this.activeUnderlying && snapshot.activeUnderlying) {
+      this.activeUnderlying = normalizeSymbol(snapshot.activeUnderlying);
+    }
+    if (snapshot.underlyings && typeof snapshot.underlyings === 'object') {
+      for (const [k, incoming] of Object.entries(snapshot.underlyings)) {
+        const sym = normalizeSymbol(k);
+        if (!this.underlyings[sym] && incoming) {
+          this.underlyings[sym] = incoming;
+        }
+      }
+    }
+    if (Array.isArray(snapshot.connectedTabs)) {
+      for (const t of snapshot.connectedTabs) {
+        if (t && typeof t.tabId === 'number' && !this.tabs.has(t.tabId)) {
+          this.tabs.set(t.tabId, t);
+        }
+      }
+    }
+    if (Array.isArray(snapshot.blockedStrikes)) {
+      for (const b of snapshot.blockedStrikes) {
+        if (typeof b === 'string' && b) this.blockedStrikes.add(b.toUpperCase());
+      }
     }
   }
 

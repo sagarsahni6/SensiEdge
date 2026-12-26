@@ -79,6 +79,21 @@ describe('auto-open planner', () => {
     });
   });
 
+  it('keepSeparate opens new tabs instead of rotating managed tabs, while still deduping exact matches', () => {
+    const p = plan({
+      symbol: 'FINNIFTY',
+      keepSeparate: true,
+      managed: [{ tabId: 42, kind: 'option-chain', symbol: 'NIFTY', openedAt: NOW - 1000 }],
+      tabs: [
+        tab(42, 'https://web.sensibull.com/option-chain?tradingsymbol=NIFTY'),
+        tab(55, 'https://web.sensibull.com/live-options-charts?tradingsymbol=FINNIFTY'),
+      ],
+    });
+    expect(p.actions.find((a) => a.kind === 'option-chain')?.type).toBe('open');
+    expect(p.actions.find((a) => a.kind === 'live-options-charts')?.type).toBe('reuse');
+    expect(p.actions.find((a) => a.kind === 'open-interest')?.type).toBe('open');
+  });
+
   it('wrong-symbol user tab is never hijacked; a new tab is planned', () => {
     const p = plan({
       symbol: 'BANKNIFTY',

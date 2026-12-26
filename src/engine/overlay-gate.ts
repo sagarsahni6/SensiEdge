@@ -91,7 +91,7 @@ export function validateBuilderLegs(legs: unknown): boolean {
       typeof o.strike === 'number' && Number.isFinite(o.strike) && o.strike > 0 &&
       (o.optionType === 'CE' || o.optionType === 'PE') &&
       (o.action === 'BUY' || o.action === 'SELL') &&
-      typeof o.lots === 'number' && Number.isInteger(o.lots) && o.lots >= 1 && o.lots <= 50 &&
+      typeof o.lots === 'number' && Number.isInteger(o.lots) && o.lots >= 1 && o.lots <= 4 &&
       typeof o.lotSize === 'number' && o.lotSize > 0
     );
   });

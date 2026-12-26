@@ -27,8 +27,13 @@ export type TapMessageKind =
   | 'oi_graph'
   | 'compute_strategy_chart'
   | 'calculate_margin_v3'
+  | 'calculate_margin_v4'
+  | 'calculate_margin_v5'
+  | 'user_positions_v2'
   | 'blocked_strikes'
-  | 'ws_message';
+  | 'ws_message'
+  | 'ws_quote_batch'
+  | 'ws_option_chain';
 
 export interface ExactMarginResult {
   total: number;
@@ -43,6 +48,7 @@ export interface MainTapPostMessage {
   kind: TapMessageKind;
   url: string;
   payload: unknown;
+  brokerId?: string;
   ts: number;
 }
 
@@ -69,6 +75,7 @@ export interface BridgeIngestEvent {
   positions?: BuilderCapturedLeg[];
   fiiDii?: FiiDiiSummary;
   blockedStrikes?: string[];
+  brokerId?: string;
   ts: number;
 }
 
@@ -107,6 +114,8 @@ export type RuntimeRequest =
       manualScope?: 'configured' | 'core-suite';
       includePositions?: boolean;
       waitForLiveMs?: number;
+      keepSeparate?: boolean;
+      waitForMetrics?: boolean;
     }
   | { type: 'GET_AUTO_OPEN_STATUS'; underlying?: string }
   | { type: 'LOG_JOURNAL'; entries: JournalEntry[] }

@@ -35,10 +35,43 @@ import {
 const hub = new MultiTabStateHub();
 const ports = new Set<chrome.runtime.Port>();
 let broadcastTimer: ReturnType<typeof setTimeout> | null = null;
+let persistHubTimer: ReturnType<typeof setTimeout> | null = null;
+let lastBrokerId = '1';
 const THROTTLE_MS = 1000;
+const HUB_SNAPSHOT_KEY = 'sensiedge-hub-snapshot';
+const BROKER_ID_KEY = 'sensiedge-last-broker-id';
 
 // Enable clicking toolbar icon to open Side Panel immediately
 chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+
+function schedulePersistHub(): void {
+  if (persistHubTimer !== null) return;
+  persistHubTimer = setTimeout(() => {
+    persistHubTimer = null;
+    try {
+      void sessionStorage().set({
+        [HUB_SNAPSHOT_KEY]: hub.getSnapshot(),
+        [BROKER_ID_KEY]: lastBrokerId,
+      });
+    } catch {
+      // Ignore storage quota or shutdown errors
+    }
+  }, 2000);
+}
+
+const hubReady: Promise<void> = (async () => {
+  try {
+    const res = await sessionStorage().get([HUB_SNAPSHOT_KEY, BROKER_ID_KEY]);
+    const savedBroker = res?.[BROKER_ID_KEY];
+    if (typeof savedBroker === 'string' && /^\d+$/.test(savedBroker)) {
+      lastBrokerId = savedBroker;
+    }
+    const savedHub = res?.[HUB_SNAPSHOT_KEY] as Parameters<typeof hub.hydrate>[0];
+    if (savedHub) hub.hydrate(savedHub);
+  } catch {
+    // ignore storage errors on wake
+  }
+})();
 
 function flushBroadcast(): void {
   broadcastTimer = null;
@@ -57,6 +90,7 @@ function flushBroadcast(): void {
 }
 
 function scheduleBroadcast(): void {
+  schedulePersistHub();
   if (broadcastTimer !== null) return;
   broadcastTimer = setTimeout(flushBroadcast, THROTTLE_MS);
 }
@@ -179,6 +213,17 @@ function hubChainIsLive(symbol: string, freshnessMaxAgeSec: number): boolean {
   return Object.values(market.chains).some((c) => Date.now() - c.updatedAt <= maxAgeMs);
 }
 
+function hubMetricsAreFresh(symbol: string, freshnessMaxAgeSec: number): boolean {
+  const market = hub.getSnapshot().underlyings[symbol];
+  if (!market) return false;
+  const maxAgeMs = (freshnessMaxAgeSec > 0 ? freshnessMaxAgeSec : 30) * 1000;
+  const now = Date.now();
+  const ivpOk = market.metrics.ivp ? now - market.metrics.ivp.updatedAt <= maxAgeMs : false;
+  const pcrOk = market.metrics.pcr ? now - market.metrics.pcr.updatedAt <= maxAgeMs : false;
+  const mpOk = market.metrics.maxPain ? now - market.metrics.maxPain.updatedAt <= maxAgeMs : false;
+  return ivpOk || pcrOk || mpOk;
+}
+
 interface EnsureOptions {
   underlying?: string;
   trigger: AutoOpenTrigger;
@@ -186,6 +231,8 @@ interface EnsureOptions {
   manualScope?: 'configured' | 'core-suite';
   includePositions?: boolean;
   waitForLiveMs?: number;
+  keepSeparate?: boolean;
+  waitForMetrics?: boolean;
   windowId?: number;
 }
 
@@ -216,6 +263,7 @@ async function ensureSensibullPagesInner(
     manualScope: opts.manualScope,
     includePositions: opts.includePositions,
     staleKinds: stalePageKinds(symbol, freshnessMaxAgeSec),
+    keepSeparate: opts.keepSeparate,
   });
 
   const status: AutoOpenStatus = {
@@ -315,18 +363,23 @@ async function ensureSensibullPagesInner(
   await saveAutoOpenStatus(status);
 
   const waitMs = Math.max(0, Math.min(opts.waitForLiveMs ?? 0, 20_000));
-  if (waitMs > 0 && didWork && !hubChainIsLive(symbol, freshnessMaxAgeSec)) {
+  const wantMetrics = Boolean(opts.waitForMetrics && (autoOpen.liveCharts || autoOpen.openInterest));
+  const isReady = () =>
+    hubChainIsLive(symbol, freshnessMaxAgeSec) && (!wantMetrics || hubMetricsAreFresh(symbol, freshnessMaxAgeSec));
+  if (waitMs > 0 && didWork && !isReady()) {
     status.waitingForLive = true;
     status.lastMessage = `${status.lastMessage} Waiting for LIVE ${symbol} data…`;
     status.updatedAt = Date.now();
     await saveAutoOpenStatus(status);
     const deadline = Date.now() + waitMs;
-    while (Date.now() < deadline && !hubChainIsLive(symbol, freshnessMaxAgeSec)) {
+    while (Date.now() < deadline && !isReady()) {
       await new Promise((r) => setTimeout(r, 500));
     }
     status.waitingForLive = false;
     status.lastMessage = hubChainIsLive(symbol, freshnessMaxAgeSec)
-      ? `${symbol} feed is LIVE.`
+      ? wantMetrics && !hubMetricsAreFresh(symbol, freshnessMaxAgeSec)
+        ? `${symbol} chain is LIVE (chart metrics still loading).`
+        : `${symbol} feed is LIVE.`
       : `Opened pages, but ${symbol} data is still STALE/UNAVAILABLE — NO-TRADE until the feed arrives. Check Sensibull login/tabs.`;
     status.updatedAt = Date.now();
     await saveAutoOpenStatus(status);
@@ -346,6 +399,7 @@ function ensureSensibullPages(
     opts.manual || opts.trigger === 'manual' || opts.trigger === 'open-suite' ? 'manual' : 'auto',
     opts.manualScope ?? 'configured',
     opts.includePositions || opts.trigger === 'exit-risk' ? 'positions' : 'core',
+    opts.keepSeparate ? 'sep' : 'rot',
   ].join(':');
   return dedupeInFlight(autoOpenInFlight, key, () => ensureSensibullPagesInner(opts));
 }
@@ -469,6 +523,9 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
 
   if (rawMsg.type === 'INGEST') {
     const tabId = sender.tab?.id ?? -1;
+    if (typeof rawMsg.brokerId === 'string' && /^\d+$/.test(rawMsg.brokerId)) {
+      lastBrokerId = rawMsg.brokerId;
+    }
     const updated = hub.ingest(tabId, rawMsg);
     void recordMarketSnapshot(updated).catch(() => {});
     if (updated.spotPrice?.value && updated.spotPrice.value > 0) {
@@ -480,19 +537,23 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
   }
 
   if (rawMsg.type === 'GET_STATE') {
-    void refreshAllSensibullTabs();
-    sendResponse({ ok: true, state: hub.getSnapshot() } satisfies RuntimeResponse);
-    return false;
+    void hubReady.then(() => {
+      void refreshAllSensibullTabs();
+      sendResponse({ ok: true, state: hub.getSnapshot() } satisfies RuntimeResponse);
+    });
+    return true;
   }
 
   if (rawMsg.type === 'SET_ACTIVE_UNDERLYING') {
-    hub.setActiveUnderlying(rawMsg.underlying);
-    void ensureSensibullPages({
-      underlying: rawMsg.underlying, trigger: 'symbol-change', windowId: sender.tab?.windowId,
-    }).catch(() => {});
-    scheduleBroadcast();
-    sendResponse({ ok: true, state: hub.getSnapshot() } satisfies RuntimeResponse);
-    return false;
+    void hubReady.then(() => {
+      hub.setActiveUnderlying(rawMsg.underlying);
+      void ensureSensibullPages({
+        underlying: rawMsg.underlying, trigger: 'symbol-change', windowId: sender.tab?.windowId,
+      }).catch(() => {});
+      scheduleBroadcast();
+      sendResponse({ ok: true, state: hub.getSnapshot() } satisfies RuntimeResponse);
+    });
+    return true;
   }
 
   if (rawMsg.type === 'GET_SNAPSHOTS') {
@@ -574,6 +635,8 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
       manualScope: rawMsg.manualScope,
       includePositions: rawMsg.includePositions,
       waitForLiveMs: rawMsg.waitForLiveMs,
+      keepSeparate: rawMsg.keepSeparate,
+      waitForMetrics: rawMsg.waitForMetrics,
       windowId: sender.tab?.windowId,
     })
       .then(({ status, message }) =>
@@ -605,12 +668,28 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
       } satisfies RuntimeResponse);
       return false;
     }
+    if (rawMsg.action === 'fetch_chain' && !rawMsg.url) {
+      chrome.tabs.sendMessage(
+        targetTab.tabId,
+        { type: 'SCAN_SYMBOL', underlying: rawMsg.underlying },
+        (resp: RuntimeResponse | undefined) => {
+          if (chrome.runtime.lastError) {
+            sendResponse({
+              ok: false,
+              error: chrome.runtime.lastError.message ?? 'Tab communication failed.',
+            } satisfies RuntimeResponse);
+            return;
+          }
+          sendResponse(resp ?? { ok: false, error: 'Empty response from tab.' });
+        },
+      );
+      return true;
+    }
     const encSym = encodeURIComponent(rawMsg.underlying);
+    const broker = /^\d+$/.test(lastBrokerId) ? lastBrokerId : '1';
     const url =
       rawMsg.url ??
-      (rawMsg.action === 'load_expiries'
-        ? `https://oxide.sensibull.com/v1/compute/1/get_expiries?underlying_symbol=${encSym}&feature=builder_oi`
-        : `https://oxide.sensibull.com/v1/compute/cache/live_derivative_prices/${encSym}?get_nse_feed=false`);
+      `https://oxide.sensibull.com/v1/compute/${broker}/get_expiries?underlying_symbol=${encSym}&feature=builder_oi`;
 
     chrome.tabs.sendMessage(
       targetTab.tabId,
@@ -652,53 +731,48 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
   }
 
   if (rawMsg.type === 'SCAN_SYMBOL') {
-    let targetTab = hub.findTabForSymbol();
-    if (!targetTab?.tabId || targetTab.tabId < 0) {
-      // Explicit scan with no Sensibull tab: auto-open core pages (mode
-      // permitting) and wait bounded time for capture, then retry once.
-      ensureSensibullPages({ trigger: 'scan', waitForLiveMs: 15_000, windowId: sender.tab?.windowId })
-        .catch(() => null)
-        .then(() => {
-          const retryTab = hub.findTabForSymbol();
-          if (!retryTab?.tabId || retryTab.tabId < 0) {
-            sendResponse({
-              ok: false,
-              error: 'No live Sensibull tab yet (auto-open may be OFF/cooling down, or login needed). Open Option Chain or use “Open missing now”.',
-            } satisfies RuntimeResponse);
+    void hubReady.then(() => {
+      const targetTab = hub.findTabForSymbol();
+      if (!targetTab?.tabId || targetTab.tabId < 0) {
+        // Explicit scan with no Sensibull tab: auto-open core pages (mode
+        // permitting) and wait bounded time for capture, then retry once.
+        ensureSensibullPages({ trigger: 'scan', waitForLiveMs: 15_000, windowId: sender.tab?.windowId })
+          .catch(() => null)
+          .then(() => {
+            const retryTab = hub.findTabForSymbol();
+            if (!retryTab?.tabId || retryTab.tabId < 0) {
+              sendResponse({
+                ok: false,
+                error: 'No live Sensibull tab yet (auto-open may be OFF/cooling down, or login needed). Open Option Chain or use “Open missing now”.',
+              } satisfies RuntimeResponse);
+              return;
+            }
+            chrome.tabs.sendMessage(
+              retryTab.tabId,
+              { type: 'SCAN_SYMBOL', underlying: rawMsg.underlying },
+              (resp: RuntimeResponse | undefined) => {
+                if (chrome.runtime.lastError) {
+                  sendResponse({ ok: false, error: chrome.runtime.lastError.message ?? 'Tab unavailable.' } satisfies RuntimeResponse);
+                  return;
+                }
+                sendResponse(resp ?? { ok: false, error: 'Empty scan response.' });
+              },
+            );
+          });
+        return;
+      }
+      chrome.tabs.sendMessage(
+        targetTab.tabId,
+        { type: 'SCAN_SYMBOL', underlying: rawMsg.underlying },
+        (resp: RuntimeResponse | undefined) => {
+          if (chrome.runtime.lastError) {
+            sendResponse({ ok: false, error: chrome.runtime.lastError.message ?? 'Tab unavailable.' } satisfies RuntimeResponse);
             return;
           }
-          chrome.tabs.sendMessage(
-            retryTab.tabId,
-            { type: 'SCAN_SYMBOL', underlying: rawMsg.underlying },
-            (resp: RuntimeResponse | undefined) => {
-              if (chrome.runtime.lastError) {
-                sendResponse({ ok: false, error: chrome.runtime.lastError.message ?? 'Tab unavailable.' } satisfies RuntimeResponse);
-                return;
-              }
-              sendResponse(resp ?? { ok: false, error: 'Empty scan response.' });
-            },
-          );
-        });
-      return true;
-    }
-    if (!targetTab?.tabId || targetTab.tabId < 0) {
-      sendResponse({
-        ok: false,
-        error: 'No live Sensibull tab yet (auto-open may be OFF/cooling down, or login needed). Open Option Chain or use “Open missing now”.',
-      } satisfies RuntimeResponse);
-      return false;
-    }
-    chrome.tabs.sendMessage(
-      targetTab.tabId,
-      { type: 'SCAN_SYMBOL', underlying: rawMsg.underlying },
-      (resp: RuntimeResponse | undefined) => {
-        if (chrome.runtime.lastError) {
-          sendResponse({ ok: false, error: chrome.runtime.lastError.message ?? 'Tab unavailable.' } satisfies RuntimeResponse);
-          return;
-        }
-        sendResponse(resp ?? { ok: false, error: 'Empty scan response.' });
-      },
-    );
+          sendResponse(resp ?? { ok: false, error: 'Empty scan response.' });
+        },
+      );
+    });
     return true;
   }
 
@@ -829,6 +903,7 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
 
   if (rawMsg.type === 'OVERLAY_STATUS' || rawMsg.type === 'OVERLAY_ACTION') {
     (async () => {
+      await hubReady;
       const stored = await chrome.storage.local.get([
         'sensiedge-dock-state',
         'sensiedge-scan-progress',
@@ -959,7 +1034,19 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
         }
         case 'toggle-alerts-pause': {
           const next = !status.alertsPaused;
-          await chrome.storage.local.set({ 'sensiedge-alerts-paused': next });
+          const settingsRes = await chrome.storage.local.get(SETTINGS_KEY);
+          const savedSettings =
+            settingsRes?.[SETTINGS_KEY] && typeof settingsRes[SETTINGS_KEY] === 'object'
+              ? (settingsRes[SETTINGS_KEY] as Record<string, unknown>)
+              : {};
+          const savedProfit =
+            savedSettings.profit && typeof savedSettings.profit === 'object'
+              ? (savedSettings.profit as Record<string, unknown>)
+              : {};
+          await chrome.storage.local.set({
+            'sensiedge-alerts-paused': next,
+            [SETTINGS_KEY]: { ...savedSettings, profit: { ...savedProfit, alertsPaused: next } },
+          });
           sendResponse({
             ok: true,
             message: next ? 'Alerts paused (kill switch).' : 'Alerts resumed.',

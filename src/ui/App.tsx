@@ -128,20 +128,50 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
   useEffect(() => {
     void (async () => {
       await hydrateSettings();
+      try {
+        const res = await chrome.storage?.local?.get?.('sensiedge-alerts-paused');
+        const paused = res?.['sensiedge-alerts-paused'];
+        if (typeof paused === 'boolean') {
+          const cur = useAppStore.getState().settings;
+          if (cur.profit.alertsPaused !== paused) {
+            useAppStore.setState({
+              settings: { ...cur, profit: { ...cur.profit, alertsPaused: paused } },
+            });
+          }
+        }
+      } catch { /* outside extension */ }
       // When-needed auto-open on first load (mode/cooldown enforced in SW).
       void ensurePages({ trigger: 'ui-load' });
     })();
+    let onStorage:
+      | ((changes: Record<string, chrome.storage.StorageChange>, area: string) => void)
+      | null = null;
     try {
       chrome.runtime.sendMessage({ type: 'GET_AUTO_OPEN_STATUS' }, (resp) => {
         if (resp?.autoOpen) useAppStore.getState().setAutoOpenStatus(resp.autoOpen as AutoOpenStatus);
       });
-      const onStorage = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      onStorage = (changes, area) => {
         if (area !== 'local') return;
-        const next = changes['sensiedge-auto-open-status']?.newValue as AutoOpenStatus | undefined;
-        if (next) useAppStore.getState().setAutoOpenStatus(next);
+        const nextAuto = changes['sensiedge-auto-open-status']?.newValue as AutoOpenStatus | undefined;
+        if (nextAuto) useAppStore.getState().setAutoOpenStatus(nextAuto);
+        const pendingTab = changes['sensiedge-pending-tab']?.newValue as ActiveTab | undefined;
+        if (pendingTab) {
+          useAppStore.getState().setActiveTab(pendingTab);
+          void chrome.storage?.local?.remove?.('sensiedge-pending-tab');
+        }
+        if ('sensiedge-alerts-paused' in changes) {
+          const paused = changes['sensiedge-alerts-paused']?.newValue;
+          if (typeof paused === 'boolean') {
+            const cur = useAppStore.getState().settings;
+            if (cur.profit.alertsPaused !== paused) {
+              useAppStore.setState({
+                settings: { ...cur, profit: { ...cur.profit, alertsPaused: paused } },
+              });
+            }
+          }
+        }
       };
       chrome.storage?.onChanged?.addListener(onStorage);
-      // cleanup registered below via return of main effect is separate; listener is app-lifetime
     } catch { /* outside extension */ }
     let port: chrome.runtime.Port | null = null;
     try {
@@ -158,6 +188,11 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
       // ignore outside extension runtime
     }
     return () => {
+      if (onStorage) {
+        try {
+          chrome.storage?.onChanged?.removeListener(onStorage);
+        } catch { /* ignore */ }
+      }
       port?.disconnect();
     };
   }, [hydrateSettings, setHub]);
@@ -183,12 +218,27 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
     const market = getActiveMarket(hub);
     const live = liveStatus(market, Date.now(), settings.profit.freshnessMaxAgeSec);
     const selected = strategies.find((s) => s.id === selectedStrategyId) ?? null;
-    const gatesPass = Boolean(selected) && live.status === 'LIVE' && !settings.profit.alertsPaused;
+    const score = selected?.score?.total ?? null;
+    const verdict: 'HIGH_CONVICTION' | 'MODERATE' | 'NO_TRADE' | null =
+      live.status !== 'LIVE' || settings.profit.alertsPaused
+        ? 'NO_TRADE'
+        : score === null
+          ? null
+          : score >= 70
+            ? 'HIGH_CONVICTION'
+            : score >= 55
+              ? 'MODERATE'
+              : 'NO_TRADE';
+    const gatesPass =
+      Boolean(selected) &&
+      live.status === 'LIVE' &&
+      !settings.profit.alertsPaused &&
+      verdict !== 'NO_TRADE';
     try {
       void chrome.storage?.local?.set?.({
         'sensiedge-dock-state': {
           updatedAt: Date.now(),
-          verdict: live.status === 'LIVE' ? (selected ? 'MODERATE' : null) : 'NO_TRADE',
+          verdict,
           topPickLabel: selected && market ? `${market.underlying} ${selected.name}` : null,
           selected: selected && market
             ? {
@@ -202,11 +252,18 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
               }
             : null,
           gatesPass,
-          gateReason: !selected ? 'No strategy selected.' : live.status !== 'LIVE' ? `Data ${live.status}.` : settings.profit.alertsPaused ? 'Kill switch paused.' : '',
+          gateReason: !selected
+            ? 'No strategy selected.'
+            : live.status !== 'LIVE'
+              ? `Data ${live.status}.`
+              : settings.profit.alertsPaused
+                ? 'Kill switch paused.'
+                : verdict === 'NO_TRADE'
+                  ? `Score ${Math.round(score ?? 0)} < 55 (NO-TRADE).`
+                  : '',
           alertsPaused: settings.profit.alertsPaused,
           killSwitchBlocked: settings.profit.alertsPaused,
         },
-        'sensiedge-alerts-paused': settings.profit.alertsPaused,
       });
     } catch { /* outside extension */ }
   }, [hub, strategies, selectedStrategyId, settings.profit]);
@@ -325,11 +382,17 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
                 <button role="tab" aria-selected={activeTab === 'universe'} className={`chip ${activeTab === 'universe' ? 'active' : ''}`} onClick={() => setActiveTab('universe')}>
                   <Radar size={11} aria-hidden="true" /> Universe
                 </button>
+                <button role="tab" aria-selected={activeTab === 'edge'} className={`chip ${activeTab === 'edge' ? 'active' : ''}`} onClick={() => setActiveTab('edge')}>
+                  <Crosshair size={11} aria-hidden="true" /> Edge
+                </button>
                 <button role="tab" aria-selected={activeTab === 'scan' || activeTab === 'detail' || activeTab === 'matrix'} className={`chip ${activeTab === 'scan' || activeTab === 'detail' || activeTab === 'matrix' ? 'active' : ''}`} onClick={() => setActiveTab('scan')}>
                   <BarChart3 size={11} aria-hidden="true" /> Ranked
                 </button>
                 <button role="tab" aria-selected={activeTab === 'compare'} className={`chip ${activeTab === 'compare' ? 'active' : ''}`} onClick={() => setActiveTab('compare')}>
                   <Layers size={11} aria-hidden="true" /> Compare{pinnedCount > 0 ? ` (${pinnedCount})` : ''}
+                </button>
+                <button role="tab" aria-selected={activeTab === 'solver'} className={`chip ${activeTab === 'solver' ? 'active' : ''}`} onClick={() => setActiveTab('solver')}>
+                  <Target size={11} aria-hidden="true" /> Solver
                 </button>
                 <button role="tab" aria-selected={activeTab === 'chain'} className={`chip ${activeTab === 'chain' ? 'active' : ''}`} onClick={() => setActiveTab('chain')}>
                   <Table2 size={11} aria-hidden="true" /> Chain
@@ -339,6 +402,15 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
                 </button>
                 <button role="tab" aria-selected={activeTab === 'trends'} className={`chip ${activeTab === 'trends' ? 'active' : ''}`} onClick={() => setActiveTab('trends')}>
                   <History size={11} aria-hidden="true" /> Trends
+                </button>
+                <button role="tab" aria-selected={activeTab === 'journal'} className={`chip ${activeTab === 'journal' ? 'active' : ''}`} onClick={() => setActiveTab('journal')}>
+                  <BookOpen size={11} aria-hidden="true" /> Journal
+                </button>
+                <button role="tab" aria-selected={activeTab === 'exit'} className={`chip ${activeTab === 'exit' ? 'active' : ''}`} onClick={() => setActiveTab('exit')}>
+                  <ShieldAlert size={11} aria-hidden="true" /> Exit & Risk
+                </button>
+                <button role="tab" aria-selected={activeTab === 'backtest'} className={`chip ${activeTab === 'backtest' ? 'active' : ''}`} onClick={() => setActiveTab('backtest')}>
+                  <FlaskConical size={11} aria-hidden="true" /> Backtest
                 </button>
               </div>
             </div>

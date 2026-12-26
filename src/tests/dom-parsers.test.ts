@@ -30,14 +30,14 @@ describe('DOM fallback parsers (portable synthetic fixtures)', () => {
         <table>
           <thead>
             <tr><th colspan="3">CALLS</th><th>&nbsp;</th><th colspan="3">PUTS</th></tr>
-            <tr><th>OI-lakh</th><th>LTP</th><th>Strike</th><th>IV</th><th>LTP</th><th>OI-lakh</th></tr>
+            <tr><th>OI-lakh</th><th>Bid</th><th>Offer</th><th>LTP</th><th>Strike</th><th>IV</th><th>LTP</th><th>Offer</th><th>Bid</th><th>OI-lakh</th></tr>
           </thead>
           <tbody>
             <tr id="25200">
-              <td>12.5</td><td>145.00 B S</td><td>25200</td><td>9.5</td><td>72.40 B S</td><td>18.2</td>
+              <td>12.5</td><td>144.00</td><td>146.00</td><td>145.00 B S</td><td>25200</td><td>9.5</td><td>72.40 B S</td><td>73.10</td><td>71.90</td><td>18.2</td>
             </tr>
             <tr id="oc_atm_row" class="atm-row">
-              <td>20.0</td><td>98.50 B S</td><td id="oc_atm_strike"><div class="strike-value">25300</div></td><td>8.9</td><td>121.15 B S</td><td>15.4</td>
+              <td>20.0</td><td>98.00</td><td>99.10</td><td>98.50 B S</td><td id="oc_atm_strike"><div class="strike-value">25300</div></td><td>8.9</td><td>121.15 B S</td><td>121.90</td><td>120.50</td><td>15.4</td>
             </tr>
           </tbody>
         </table>
@@ -51,6 +51,10 @@ describe('DOM fallback parsers (portable synthetic fixtures)', () => {
     expect(ev!.chain!.futurePrice).toBeCloseTo(25277, 0);
     expect(ev!.chain!.atmStrike).toBe(25300);
     expect(ev!.chain!.puts[25300]?.ltp).toBeCloseTo(121.15, 2);
+    expect(ev!.chain!.puts[25300]?.bid).toBeCloseTo(120.5, 2);
+    expect(ev!.chain!.puts[25300]?.ask).toBeCloseTo(121.9, 2);
+    expect(ev!.chain!.calls[25200]?.bid).toBeCloseTo(144, 2);
+    expect(ev!.chain!.calls[25200]?.ask).toBeCloseTo(146, 2);
     expect(ev!.chain!.calls[25200]?.oi).toBeCloseTo(12.5e5, -2);
     expect(ev!.metrics?.indiaVix?.value).toBeCloseTo(12.7, 1);
     expect(ev!.metrics?.ivp?.value).toBeCloseTo(10, 0);

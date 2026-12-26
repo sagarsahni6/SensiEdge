@@ -10,7 +10,7 @@ import {
   parseSpotHeader,
 } from './utils';
 
-type ColField = 'gamma' | 'vega' | 'theta' | 'delta' | 'volume' | 'oiChgPct' | 'oi' | 'intVal' | 'ltp' | 'strike' | 'iv';
+type ColField = 'gamma' | 'vega' | 'theta' | 'delta' | 'volume' | 'oiChgPct' | 'oi' | 'intVal' | 'ltp' | 'bid' | 'ask' | 'strike' | 'iv';
 
 function classifyHeader(raw: string): ColField | null {
   const s = raw.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -23,6 +23,8 @@ function classifyHeader(raw: string): ColField | null {
   if (s.includes('oi chg') || s.includes('oi %')) return 'oiChgPct';
   if (s.includes('oi')) return 'oi';
   if (s.includes('int val')) return 'intVal';
+  if (s === 'bid' || s.startsWith('bid ')) return 'bid';
+  if (s === 'offer' || s === 'ask' || s.startsWith('offer ') || s.startsWith('ask ')) return 'ask';
   if (s === 'ltp' || s.startsWith('ltp ')) return 'ltp';
   if (s.includes('strike')) return 'strike';
   if (s === 'iv' || s.startsWith('iv ')) return 'iv';
@@ -154,6 +156,9 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
       if (ltpIdx === undefined) return null;
       const ltp = parseCellNumber(tds[ltpIdx]);
       if (ltp === null) return null;
+      const bidRaw = map.bid !== undefined ? parseCellNumber(tds[map.bid]) : null;
+      const askRaw = map.ask !== undefined ? parseCellNumber(tds[map.ask]) : null;
+      const validQuote = bidRaw !== null && askRaw !== null && bidRaw > 0 && askRaw >= bidRaw;
       const oiRaw = map.oi !== undefined ? parseCellNumber(tds[map.oi]) ?? 0 : 0;
       const oi = oiRaw * oiScale;
       const oiChgPct = map.oiChgPct !== undefined ? parseCellNumber(tds[map.oiChgPct]) : null;
@@ -180,6 +185,9 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
         optionType: side,
         lotSize,
         ltp,
+        bid: validQuote ? bidRaw : null,
+        ask: validQuote ? askRaw : null,
+        quoteUpdatedAt: validQuote ? ts : undefined,
         intrinsicForward: intVal,
         oi,
         oiChange,

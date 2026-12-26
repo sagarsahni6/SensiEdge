@@ -1,4 +1,5 @@
 import type { TapMessageKind } from '../types/messages';
+import { decodeSensibullWsFrame } from './ws-codec';
 
 /**
  * MAIN-world passive interceptor for Sensibull pages.
@@ -23,8 +24,10 @@ import type { TapMessageKind } from '../types/messages';
     { kind: 'quotes_v2', re: /\/v1\/compute\/cache\/quotes_v2/i },
     { kind: 'get_expiries', re: /\/v1\/compute\/[^/]+\/get_expiries/i },
     { kind: 'oi_graph', re: /\/v1\/compute\/oi_graphs\//i },
-    { kind: 'compute_strategy_chart', re: /\/v1\/compute\/(?:insights\/)?compute_strategy_chart/i },
+    { kind: 'calculate_margin_v5', re: /\/v1\/compute\/\d+\/broker_data\/calculate_margin_v5/i },
+    { kind: 'calculate_margin_v4', re: /\/v1\/compute\/\d+\/broker_data\/calculate_margin_v4/i },
     { kind: 'calculate_margin_v3', re: /\/v1\/calculate_margin_v3/i },
+    { kind: 'user_positions_v2', re: /\/(?:v1\/compute\/\d+\/broker_data|v1)\/user_positions_v2/i },
     { kind: 'blocked_strikes', re: /\/v1\/compute\/cache\/blocked_strikes\//i },
   ];
 
@@ -43,6 +46,7 @@ import type { TapMessageKind } from '../types/messages';
     underlying: string;
   }
   const metaLookup = new Map<string, RawMetaEntry>();
+  const underlyerTokenBySymbol = new Map<string, number>();
   const fetchedBrokers = new Set<string>();
   let lastBrokerId: string | null = null;
 
@@ -76,7 +80,7 @@ import type { TapMessageKind } from '../types/messages';
 
       const defaultLotSize = Number(block.default_lot_size ?? 1) || 1;
       const defaultMultiplier = Number(block.default_multiplier ?? 1) || 1;
-      const defaultTickSize = Number(block.default_ticksize ?? 0.05) || 0.05;
+      const defaultTickSize = Number(block.default_ticksize ?? block.default_tick_size ?? 0.05) || 0.05;
       const perExpiry =
         block.derivatives && typeof block.derivatives === 'object'
           ? (block.derivatives as Record<string, unknown>)
@@ -129,6 +133,33 @@ import type { TapMessageKind } from '../types/messages';
     }
   }
 
+  function parseUnderlyerList(underlyerList: Record<string, unknown>): void {
+    // Matches Sensibull's exact ARe() schema:
+    // underlyer_list[exchange][segment][instrumentType][symbol] = { instrument_token, ... }
+    const skipKeys = new Set(['default_lot_size', 'default_multiplier', 'default_tick_size', 'default_ticksize']);
+    for (const [exKey, segMapRaw] of Object.entries(underlyerList)) {
+      if (skipKeys.has(exKey) || !segMapRaw || typeof segMapRaw !== 'object') continue;
+      for (const typeMapRaw of Object.values(segMapRaw as Record<string, unknown>)) {
+        if (!typeMapRaw || typeof typeMapRaw !== 'object') continue;
+        for (const symMapRaw of Object.values(typeMapRaw as Record<string, unknown>)) {
+          if (!symMapRaw || typeof symMapRaw !== 'object') continue;
+          for (const [symRaw, leafRaw] of Object.entries(symMapRaw as Record<string, unknown>)) {
+            if (!leafRaw || typeof leafRaw !== 'object') continue;
+            const tok = Number((leafRaw as Record<string, unknown>).instrument_token ?? -1);
+            if (Number.isFinite(tok) && tok > 0) {
+              const sym = symRaw.trim().toUpperCase();
+              underlyerTokenBySymbol.set(sym, tok);
+              if (sym === 'NIFTY 50' || sym === 'NIFTY50') underlyerTokenBySymbol.set('NIFTY', tok);
+              if (sym === 'NIFTY BANK') underlyerTokenBySymbol.set('BANKNIFTY', tok);
+              if (sym === 'NIFTY FIN SERVICE') underlyerTokenBySymbol.set('FINNIFTY', tok);
+              if (sym === 'NIFTY MID SELECT') underlyerTokenBySymbol.set('MIDCPNIFTY', tok);
+            }
+          }
+        }
+      }
+    }
+  }
+
   function indexMetacachePayload(payload: unknown): void {
     const root = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
     if (!root) return;
@@ -138,6 +169,15 @@ import type { TapMessageKind } from '../types/messages';
       dataObj?.payload && typeof dataObj.payload === 'object'
         ? (dataObj.payload as Record<string, unknown>)
         : null;
+
+    const underlyerList =
+      (root.underlyer_list && typeof root.underlyer_list === 'object' ? (root.underlyer_list as Record<string, unknown>) : null) ??
+      (dataObj?.underlyer_list && typeof dataObj.underlyer_list === 'object' ? (dataObj.underlyer_list as Record<string, unknown>) : null) ??
+      (payloadObj?.underlyer_list && typeof payloadObj.underlyer_list === 'object' ? (payloadObj.underlyer_list as Record<string, unknown>) : null) ??
+      (dataPayload?.underlyer_list && typeof dataPayload.underlyer_list === 'object' ? (dataPayload.underlyer_list as Record<string, unknown>) : null);
+    if (underlyerList) {
+      parseUnderlyerList(underlyerList);
+    }
 
     const derivatives =
       (root.derivatives && typeof root.derivatives === 'object' ? (root.derivatives as Record<string, unknown>) : null) ??
@@ -165,9 +205,11 @@ import type { TapMessageKind } from '../types/messages';
   }
 
   function emit(kind: TapMessageKind, url: string, payload: unknown): void {
+    const brokerMatch =
+      url.match(/\/instrument_metacache(?:_addon)?\/(\d+)/i) ??
+      url.match(/\/v1\/compute\/(\d+)\/(?:broker_data|get_expiries)/i);
+    if (brokerMatch?.[1]) lastBrokerId = brokerMatch[1];
     if (kind === 'instrument_metacache' || kind === 'instrument_metacache_addon') {
-      const bm = url.match(/\/instrument_metacache(?:_addon)?\/(\d+)/i);
-      if (bm?.[1]) lastBrokerId = bm[1];
       try {
         indexMetacachePayload(payload);
       } catch {
@@ -182,6 +224,7 @@ import type { TapMessageKind } from '../types/messages';
           kind,
           url,
           payload,
+          brokerId: lastBrokerId ?? undefined,
           ts: Date.now(),
         },
         window.location.origin,
@@ -256,19 +299,41 @@ import type { TapMessageKind } from '../types/messages';
     return origSend.call(this, (body ?? null) as XMLHttpRequestBodyInit | null);
   };
 
-  // 3. Tap WebSocket frames from wsrelay.sensibull.com
+  // 3. Tap WebSocket frames from wsrelay.sensibull.com (binary ArrayBuffer + JSON fallback)
   const OrigWebSocket = window.WebSocket;
+  const handleWsBuffer = (urlStr: string, buf: ArrayBuffer): void => {
+    void decodeSensibullWsFrame(buf)
+      .then((frame) => {
+        if (!frame) return;
+        if (frame.kind === 'quote') {
+          emit('ws_quote_batch', urlStr, [frame.payload]);
+        } else if (frame.kind === 'quote-batch') {
+          emit('ws_quote_batch', urlStr, frame.payload);
+        } else if (frame.kind === 'option-chain') {
+          emit('ws_option_chain', urlStr, frame.payload);
+        }
+      })
+      .catch(() => {
+        // ignore malformed or unsupported binary frames
+      });
+  };
   const PatchedWebSocket = function (this: WebSocket, url: string | URL, protocols?: string | string[]) {
     const ws = protocols !== undefined ? new OrigWebSocket(url, protocols) : new OrigWebSocket(url);
     const urlStr = typeof url === 'string' ? url : url.href;
     if (/wsrelay\.sensibull/i.test(urlStr)) {
+      const bm = urlStr.match(/\/broker\/(\d+)/i);
+      if (bm?.[1]) lastBrokerId = bm[1];
       ws.addEventListener('message', (ev: MessageEvent) => {
         try {
-          if (typeof ev.data === 'string' && (ev.data.startsWith('{') || ev.data.startsWith('['))) {
+          if (ev.data instanceof ArrayBuffer) {
+            handleWsBuffer(urlStr, ev.data);
+          } else if (typeof Blob !== 'undefined' && ev.data instanceof Blob) {
+            void ev.data.arrayBuffer().then((ab) => handleWsBuffer(urlStr, ab)).catch(() => {});
+          } else if (typeof ev.data === 'string' && (ev.data.startsWith('{') || ev.data.startsWith('['))) {
             emit('ws_message', urlStr, JSON.parse(ev.data));
           }
         } catch {
-          // ignore non-JSON frames
+          // ignore non-JSON / malformed frames
         }
       });
     }
@@ -297,8 +362,9 @@ import type { TapMessageKind } from '../types/messages';
 
   async function ensureMetacacheForSymbol(underlying: string): Promise<void> {
     const u = underlying.toUpperCase();
-    const hasSym = Array.from(metaLookup.keys()).some((k) => k.startsWith(`${u}|`));
-    if (hasSym) return;
+    const hasDerivs = Array.from(metaLookup.keys()).some((k) => k.startsWith(`${u}|`));
+    const hasToken = underlyerTokenBySymbol.has(u);
+    if (hasDerivs && hasToken) return;
 
     const candidates = inferBrokerIdFromHost();
     const tried = new Set<string>();
@@ -308,35 +374,44 @@ import type { TapMessageKind } from '../types/messages';
       if (!fetchedBrokers.has(bid)) {
         fetchedBrokers.add(bid);
         try {
-          const r = await origFetch(`https://oxide.sensibull.com/v1/compute/cache/instrument_metacache/${bid}`, {
+          const metaUrl = `https://oxide.sensibull.com/v1/compute/cache/instrument_metacache/${bid}`;
+          const r = await origFetch(metaUrl, {
             method: 'GET',
             credentials: 'include',
           });
           if (r.ok) {
             const json = await r.json();
             lastBrokerId = bid;
-            indexMetacachePayload(json);
-            if (Array.from(metaLookup.keys()).some((k) => k.startsWith(`${u}|`))) return;
+            emit('instrument_metacache', metaUrl, json);
+            if (
+              underlyerTokenBySymbol.has(u) &&
+              Array.from(metaLookup.keys()).some((k) => k.startsWith(`${u}|`))
+            ) {
+              return;
+            }
           }
         } catch {
           // try next broker id
         }
       }
       // For F&O stocks not included in base index metacache, fetch addon
-      try {
-        const addonRes = await origFetch(`https://oxide.sensibull.com/v1/compute/cache/instrument_metacache_addon/${bid}`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ underlyer_list: [u] }),
-        });
-        if (addonRes.ok) {
-          const addonJson = await addonRes.json();
-          indexMetacachePayload(addonJson);
-          if (Array.from(metaLookup.keys()).some((k) => k.startsWith(`${u}|`))) return;
+      if (!Array.from(metaLookup.keys()).some((k) => k.startsWith(`${u}|`))) {
+        try {
+          const addonUrl = `https://oxide.sensibull.com/v1/compute/cache/instrument_metacache_addon/${bid}`;
+          const addonRes = await origFetch(addonUrl, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ underlyer_list: [u] }),
+          });
+          if (addonRes.ok) {
+            const addonJson = await addonRes.json();
+            emit('instrument_metacache_addon', addonUrl, addonJson);
+            if (Array.from(metaLookup.keys()).some((k) => k.startsWith(`${u}|`))) return;
+          }
+        } catch {
+          // ignore addon failure
         }
-      } catch {
-        // ignore addon failure
       }
     }
   }
@@ -459,7 +534,7 @@ import type { TapMessageKind } from '../types/messages';
     }
 
     await ensureMetacacheForSymbol(u);
-    const trades = legs.map((l) => {
+    const tradesV4 = legs.map((l) => {
       const meta =
         (l.tradingsymbol ? metaLookup.get(`SYM|${l.tradingsymbol}`) : undefined) ??
         metaLookup.get(`${u}|${l.expiry}|${l.strike}|${l.optionType}`);
@@ -468,48 +543,91 @@ import type { TapMessageKind } from '../types/messages';
       const exchange = meta?.exchange || (u === 'SENSEX' || u === 'BANKEX' ? 'BFO' : 'NFO');
       return {
         exchange,
+        underlying: u,
         tradingsymbol: meta?.tradingsymbol ?? l.tradingsymbol ?? `${u}${l.expiry.replace(/-/g, '').slice(2)}${l.strike}${l.optionType}`,
         instrument_type: l.optionType,
         expiry: l.expiry,
         strike_price: l.strike,
         multiplier: meta?.multiplier || 1,
-        quantity: l.action === 'BUY' ? qty : -qty,
+        action: l.action,
+        quantity: qty,
         price: l.entryPrice,
-        product: 'NRML',
       };
     });
+    const tradesV5 = legs.map((l) => {
+      const meta =
+        (l.tradingsymbol ? metaLookup.get(`SYM|${l.tradingsymbol}`) : undefined) ??
+        metaLookup.get(`${u}|${l.expiry}|${l.strike}|${l.optionType}`);
+      const lotSize = meta?.lot_size || l.lotSize || 1;
+      const qty = Math.min(4, Math.max(1, Math.round(l.lots))) * lotSize;
+      return {
+        trade_type: 'new_trade',
+        tradingsymbol: meta?.tradingsymbol ?? l.tradingsymbol ?? `${u}${l.expiry.replace(/-/g, '').slice(2)}${l.strike}${l.optionType}`,
+        action: l.action,
+        price: l.entryPrice,
+        quantity: qty,
+      };
+    });
+
+    const parseMarginPayload = (json: Record<string, unknown>) => {
+      const p =
+        (json.payload && typeof json.payload === 'object' ? (json.payload as Record<string, unknown>) : null) ??
+        (json.data && typeof json.data === 'object' ? (json.data as Record<string, unknown>) : null) ??
+        json;
+      const total = Number(p.margin_required ?? p.total_margin ?? p.final_margin ?? p.total ?? 0);
+      const span = Number(p.span ?? p.span_margin ?? 0);
+      const exposure = Number(p.exposure ?? p.exposure_margin ?? 0);
+      const hedgeBenefit = Number(p.hedge_benefit ?? p.margin_benefit ?? 0);
+      if (Number.isFinite(total) && total > 0) {
+        return {
+          total: Math.round(total),
+          span: Math.round(span),
+          exposure: Math.round(exposure),
+          hedgeBenefit: Math.round(hedgeBenefit),
+        };
+      }
+      return null;
+    };
 
     const brokers = inferBrokerIdFromHost();
     let lastErr = 'Exact margin API unavailable';
     for (const bid of brokers) {
-      try {
-        const res = await origFetch(`https://oxide.sensibull.com/v1/compute/${bid}/broker_data/calculate_margin_v4`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ trades }),
-        });
-        if (!res.ok) {
-          lastErr = `Margin API HTTP ${res.status}`;
-          continue;
+      // Live Sensibull routes ICICI (6) to calculate_margin_v4 and all others to v5.
+      const attempts =
+        bid === '6'
+          ? [{ ver: 'v4', body: { trades: tradesV4 } }]
+          : [
+              {
+                ver: 'v5',
+                body: {
+                  consider_positions_for_funds: false,
+                  consider_positions_for_margin: false,
+                  trades: tradesV5,
+                },
+              },
+              { ver: 'v4', body: { trades: tradesV4 } },
+            ];
+      for (const attempt of attempts) {
+        try {
+          const res = await origFetch(`https://oxide.sensibull.com/v1/compute/${bid}/broker_data/calculate_margin_${attempt.ver}`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(attempt.body),
+          });
+          if (!res.ok) {
+            lastErr = `Margin API (${attempt.ver}) HTTP ${res.status}`;
+            continue;
+          }
+          const parsed = parseMarginPayload((await res.json()) as Record<string, unknown>);
+          if (parsed) {
+            exactMarginCache.set(sig, { ts: Date.now(), data: parsed });
+            return parsed;
+          }
+          lastErr = `Margin (${attempt.ver}) response did not contain total margin`;
+        } catch (err) {
+          lastErr = String(err instanceof Error ? err.message : err);
         }
-        const json = (await res.json()) as Record<string, unknown>;
-        const p =
-          (json.payload && typeof json.payload === 'object' ? (json.payload as Record<string, unknown>) : null) ??
-          (json.data && typeof json.data === 'object' ? (json.data as Record<string, unknown>) : null) ??
-          json;
-        const total = Number(p.total_margin ?? p.final_margin ?? p.total ?? p.margin_required ?? 0);
-        const span = Number(p.span ?? p.span_margin ?? 0);
-        const exposure = Number(p.exposure ?? p.exposure_margin ?? 0);
-        const hedgeBenefit = Number(p.hedge_benefit ?? p.margin_benefit ?? 0);
-        if (Number.isFinite(total) && total > 0) {
-          const data = { total: Math.round(total), span: Math.round(span), exposure: Math.round(exposure), hedgeBenefit: Math.round(hedgeBenefit) };
-          exactMarginCache.set(sig, { ts: Date.now(), data });
-          return data;
-        }
-        lastErr = 'Margin response did not contain total margin';
-      } catch (err) {
-        lastErr = String(err instanceof Error ? err.message : err);
       }
     }
     throw new Error(lastErr);
@@ -526,10 +644,15 @@ import type { TapMessageKind } from '../types/messages';
   }
 
   async function scanSymbolPrices(underlying: string): Promise<void> {
-    const u = encodeURIComponent(underlying.toUpperCase());
-    const url = `https://oxide.sensibull.com/v1/compute/cache/live_derivative_prices/${u}?get_nse_feed=false`;
+    const u = underlying.trim().toUpperCase();
+    await ensureMetacacheForSymbol(u);
+    const token = underlyerTokenBySymbol.get(u);
+    if (!token) {
+      throw new Error(`${u}: underlying token not found in instrument_metacache`);
+    }
+    const url = `https://oxide.sensibull.com/v1/compute/cache/live_derivative_prices/${token}?get_nse_feed=false`;
     const res = await origFetch(url, { method: 'GET', credentials: 'include' });
-    if (!res.ok) throw new Error(`${underlying} HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`${u} HTTP ${res.status}`);
     const json = await res.json();
     emit('live_derivative_prices', url, json);
   }

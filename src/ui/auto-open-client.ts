@@ -16,6 +16,8 @@ export function ensurePages(opts: {
   manualScope?: 'configured' | 'core-suite';
   includePositions?: boolean;
   waitForLiveMs?: number;
+  keepSeparate?: boolean;
+  waitForMetrics?: boolean;
   toast?: boolean;
 }): Promise<EnsureResponse | undefined> {
   return new Promise((resolve) => {
@@ -29,6 +31,8 @@ export function ensurePages(opts: {
           manualScope: opts.manualScope,
           includePositions: opts.includePositions,
           waitForLiveMs: opts.waitForLiveMs,
+          keepSeparate: opts.keepSeparate,
+          waitForMetrics: opts.waitForMetrics,
         },
         (resp: EnsureResponse | undefined) => {
           void chrome.runtime.lastError;

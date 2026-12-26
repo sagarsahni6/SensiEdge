@@ -235,9 +235,10 @@ export async function computeDeltas(underlying: string): Promise<SnapshotDeltaWi
   }
 
   const latest = rows[rows.length - 1];
-  const dayStart = new Date(latest.ts);
-  dayStart.setHours(0, 0, 0, 0);
-  const sessionStartMs = dayStart.getTime();
+  const IST_OFFSET_MS = 330 * 60_000;
+  const istShifted = new Date(latest.ts + IST_OFFSET_MS);
+  istShifted.setUTCHours(0, 0, 0, 0);
+  const sessionStartMs = istShifted.getTime() - IST_OFFSET_MS;
 
   return windows.map((w) => {
     let base: IntradaySnapshotRow | undefined;
@@ -270,8 +271,14 @@ export async function computeDeltas(underlying: string): Promise<SnapshotDeltaWi
       pcrDelta: latest.pcr !== null && base.pcr !== null ? latest.pcr - base.pcr : undefined,
       ivDelta: latest.atmIv !== null && base.atmIv !== null ? latest.atmIv - base.atmIv : undefined,
       maxPainDelta: latest.maxPain !== null && base.maxPain !== null ? latest.maxPain - base.maxPain : undefined,
-      callOiDelta: latest.totalCallOi - base.totalCallOi,
-      putOiDelta: latest.totalPutOi - base.totalPutOi,
+      callOiDelta:
+        latest.totalCallOi > 0 && base.totalCallOi > 0
+          ? latest.totalCallOi - base.totalCallOi
+          : undefined,
+      putOiDelta:
+        latest.totalPutOi > 0 && base.totalPutOi > 0
+          ? latest.totalPutOi - base.totalPutOi
+          : undefined,
       atmStraddleDelta:
         latest.atmStraddleLtp !== null && base.atmStraddleLtp !== null
           ? latest.atmStraddleLtp - base.atmStraddleLtp

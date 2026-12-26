@@ -217,6 +217,8 @@ export interface AutoOpenPlanInput {
   includePositions?: boolean;
   /** Page kinds whose captured data is stale/missing despite an open tab. */
   staleKinds?: AutoOpenPageKind[];
+  /** When true, open separate background tabs instead of rotating extension-managed tabs. */
+  keepSeparate?: boolean;
 }
 
 function desiredKinds(input: AutoOpenPlanInput): AutoOpenPageKind[] {
@@ -299,16 +301,18 @@ export function planAutoOpen(input: AutoOpenPlanInput): AutoOpenPlan {
 
     missing.push(kind);
 
-    // Navigate an extension-managed tab of the same kind (never a user tab).
-    const managedCandidate = [...input.managed]
-      .filter((m) => m.kind === kind)
-      .sort((a, b) => b.openedAt - a.openedAt)
-      .find((m) => {
-        const tab = input.tabs.find((t) => t.id === m.tabId);
-        if (!tab) return false;
-        const info = tabKindSymbol(tab);
-        return info.kind === kind; // user navigated it elsewhere -> hands off
-      });
+    // Navigate an extension-managed tab of the same kind (never a user tab) unless keepSeparate is set.
+    const managedCandidate = input.keepSeparate
+      ? undefined
+      : [...input.managed]
+          .filter((m) => m.kind === kind)
+          .sort((a, b) => b.openedAt - a.openedAt)
+          .find((m) => {
+            const tab = input.tabs.find((t) => t.id === m.tabId);
+            if (!tab) return false;
+            const info = tabKindSymbol(tab);
+            return info.kind === kind; // user navigated it elsewhere -> hands off
+          });
     const url = buildAutoOpenUrl(kind, symbol);
     if (!url || !isAllowedAutoOpenUrl(url)) {
       actions.push({ type: 'disabled', kind, reason: `Could not build an allowlisted ${label} URL.` });

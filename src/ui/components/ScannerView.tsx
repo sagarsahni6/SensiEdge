@@ -22,6 +22,8 @@ export function ScannerView() {
   const [ensureNote, setEnsureNote] = useState('');
 
   const [scope, setScope] = useState<Scope>('indices');
+  const [autoOpenTargets, setAutoOpenTargets] = useState(true);
+  const [keepSeparateTabs, setKeepSeparateTabs] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [progress, setProgress] = useState({ done: 0, total: 0, current: '' });
   const cancelRef = useRef(false);
@@ -82,7 +84,16 @@ export function ScannerView() {
 
   const scanSymbols =
     scope === 'indices' ? watchlist.indices : Array.from(new Set([...watchlist.indices, ...watchlist.stocks]));
-  const estSeconds = Math.round(scanSymbols.length * 0.5 + scanSymbols.length * 0.7);
+  const enabledCorePages =
+    Number(settings.profit.autoOpen.optionChain) +
+    Number(settings.profit.autoOpen.liveCharts) +
+    Number(settings.profit.autoOpen.openInterest);
+  const autoOpenActive = autoOpenTargets && settings.profit.autoOpen.mode !== 'off' && enabledCorePages > 0;
+  const estSeconds = autoOpenActive
+    ? keepSeparateTabs
+      ? Math.round(scanSymbols.length * 1.4)
+      : Math.round(scanSymbols.length * 7.5)
+    : Math.round(scanSymbols.length * 0.5 + scanSymbols.length * 0.7);
 
   const startScanRef = useRef<() => Promise<void>>(async () => {});
   const startScan = async () => {
@@ -90,6 +101,14 @@ export function ScannerView() {
       scope === 'indices'
         ? watchlist.indices
         : Array.from(new Set([...watchlist.indices, ...watchlist.stocks]));
+
+    if (autoOpenActive && keepSeparateTabs && symbols.length * enabledCorePages > 12) {
+      const totalTabs = symbols.length * enabledCorePages;
+      const confirmed = window.confirm(
+        `Keep separate tabs will open up to ${totalTabs} background Sensibull tabs (${symbols.length} symbols × ${enabledCorePages} pages), which can use heavy RAM or slow Chrome.\n\nPress OK to continue, or Cancel to switch to Rotate managed tabs.`,
+      );
+      if (!confirmed) return;
+    }
 
     cancelRef.current = false;
     // Auto-open important pages first (mode/cooldown in SW); wait bounded
@@ -121,10 +140,45 @@ export function ScannerView() {
         const cancelRes = await chrome.storage?.local?.get?.('sensiedge-scan-cancel');
         if (Number(cancelRes?.['sensiedge-scan-cancel'] ?? 0) > scanStartedAt) cancelRef.current = true;
       } catch { /* ignore */ }
+      if (cancelRef.current) break;
 
-      // Skip symbols refreshed within the last 5 minutes unless user only scans indices
-      const existing = hub?.underlyings[sym];
-      const fresh = existing && Date.now() - existing.lastUpdatedAt < 5 * 60_000 && Object.keys(existing.chains).length > 0;
+      // Skip symbols refreshed within the last 5 minutes only if they already hold API/WS chains
+      // (and fresh chart metrics when auto-opening target pages in rotate mode).
+      const existing = useAppStore.getState().hub?.underlyings[sym];
+      const hasApiChain = existing ? Object.values(existing.chains).some((c) => c.source !== 'DOM') : false;
+      const hasMetrics = Boolean(
+        existing &&
+          (existing.metrics.ivp || existing.metrics.pcr || existing.metrics.maxPain),
+      );
+      const fresh =
+        existing &&
+        Date.now() - existing.lastUpdatedAt < 5 * 60_000 &&
+        hasApiChain &&
+        (!autoOpenActive || keepSeparateTabs || hasMetrics);
+
+      if (fresh && scope === 'all' && !(autoOpenActive && keepSeparateTabs)) {
+        okCount += 1;
+        setCacheHits((c) => c + 1);
+        continue;
+      }
+
+      if (autoOpenActive) {
+        setEnsureNote(
+          keepSeparateTabs
+            ? `Opening background tab(s) for ${sym} (${i + 1}/${symbols.length})…`
+            : `Cycling managed tab(s) to ${sym} for OC/LC/OI (${i + 1}/${symbols.length})…`,
+        );
+        const symEnsured = await ensurePages({
+          trigger: 'scan',
+          underlying: sym,
+          keepSeparate: keepSeparateTabs,
+          waitForLiveMs: keepSeparateTabs ? 0 : 7_000,
+          waitForMetrics: !keepSeparateTabs,
+        });
+        if (symEnsured?.message) setEnsureNote(symEnsured.message);
+        if (cancelRef.current) break;
+      }
+
       if (fresh && scope === 'all') {
         okCount += 1;
         setCacheHits((c) => c + 1);
@@ -137,9 +191,9 @@ export function ScannerView() {
       if (resp?.ok) okCount += 1;
       else setFailures((f) => [...f, { symbol: sym, reason: resp?.error ?? 'scan failed / no live Sensibull tab response' }]);
 
-      // Polite ~500ms sequential pacing
+      // Polite sequential pacing (slightly longer when opening separate tabs)
       if (i < symbols.length - 1 && !cancelRef.current) {
-        await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, autoOpenActive && keepSeparateTabs ? 700 : 500));
       }
     }
 
@@ -169,6 +223,40 @@ export function ScannerView() {
           <button className={`chip ${scope === 'all' ? 'active' : ''}`} onClick={() => setScope('all')}>
             Indices + Stocks ({watchlist.indices.length + watchlist.stocks.length})
           </button>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 6 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 10.5, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={autoOpenTargets}
+              onChange={(e) => setAutoOpenTargets(e.target.checked)}
+            />
+            <span>Auto-open target pages during scan (captures IVP, PCR, Max Pain &amp; OI)</span>
+          </label>
+          {autoOpenTargets && settings.profit.autoOpen.mode === 'off' && (
+            <div className="dim" style={{ fontSize: 9.5 }}>
+              Auto-open is OFF in Settings — enable it there to open target pages during scan.
+            </div>
+          )}
+          {autoOpenTargets && settings.profit.autoOpen.mode !== 'off' && (
+            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+              <button
+                className={`chip ${!keepSeparateTabs ? 'active' : ''}`}
+                onClick={() => setKeepSeparateTabs(false)}
+                title="Reuses 1 SensiEdge-managed background tab per enabled page (OC/LC/OI) across all targets — RAM-safe"
+              >
+                Rotate managed tabs (safe RAM)
+              </button>
+              <button
+                className={`chip ${keepSeparateTabs ? 'active' : ''}`}
+                onClick={() => setKeepSeparateTabs(true)}
+                title={`Opens separate background tabs for all ${scanSymbols.length} targets (${scanSymbols.length * enabledCorePages} tabs max)`}
+              >
+                Keep separate tabs ({scanSymbols.length * enabledCorePages} max)
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="dim" style={{ fontSize: 10, marginBottom: 6 }} role="status">

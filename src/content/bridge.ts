@@ -89,6 +89,7 @@ import { parseCurrentPageDom } from './page-router';
       getActiveSymbol(),
     );
     if (normalized) {
+      if (data.brokerId) normalized.brokerId = data.brokerId;
       safeSend(normalized);
     }
   });
