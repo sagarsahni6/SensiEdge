@@ -934,17 +934,6 @@ input[type='range']::-webkit-slider-thumb:hover {
   gap: 2px;
 }
 
-.exit-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  padding: 5px 8px;
-  font-size: var(--text-2xs);
-}
 
 /* ===========================
    UI/UX pass (light only)

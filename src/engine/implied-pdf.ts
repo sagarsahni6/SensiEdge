@@ -10,6 +10,12 @@ export interface ImpliedDistribution {
   probs: number[]; // discrete probabilities summing to ~1.0
   expectedMove1Sd: number;
   expectedMove2Sd: number;
+  diagnostics?: {
+    totalMassBeforeNormalization: number;
+    mean: number;
+    meanDeviationPct: number;
+    fallbackReason?: string;
+  };
 }
 
 /**
@@ -90,7 +96,26 @@ export function buildImpliedDistribution(
   nSteps = 220,
 ): ImpliedDistribution {
   if (!smile || smile.points.length < 7 || tYears <= 1e-5 || forward <= 1) {
-    return buildLognormalDistribution(forward, tYears, fallbackSigma, nSteps);
+    const fallback = buildLognormalDistribution(forward, tYears, fallbackSigma, nSteps);
+    fallback.diagnostics = {
+      totalMassBeforeNormalization: 1,
+      mean: forward,
+      meanDeviationPct: 0,
+      fallbackReason: !smile
+        ? 'No IV smile captured; lognormal model used.'
+        : `Only ${smile.points.length} smile points (<7); lognormal model used.`,
+    };
+    return fallback;
+  }
+  if (smile.forward > 0 && Math.abs(smile.forward - forward) / forward > 0.01) {
+    const fallback = buildLognormalDistribution(forward, tYears, fallbackSigma, nSteps);
+    fallback.diagnostics = {
+      totalMassBeforeNormalization: 1,
+      mean: forward,
+      meanDeviationPct: ((smile.forward - forward) / forward) * 100,
+      fallbackReason: 'Smile forward disagrees with pricing forward by >1%; lognormal model used.',
+    };
+    return fallback;
   }
 
   const safeSig = Math.max(0.05, Math.min(2.0, smile.atmIv || fallbackSigma));
@@ -125,7 +150,14 @@ export function buildImpliedDistribution(
 
   // Guard against degenerate/flat smile density
   if (!Number.isFinite(totalMass) || totalMass < 0.7 || totalMass > 1.35) {
-    return buildLognormalDistribution(forward, tYears, fallbackSigma, nSteps);
+    const fallback = buildLognormalDistribution(forward, tYears, fallbackSigma, nSteps);
+    fallback.diagnostics = {
+      totalMassBeforeNormalization: totalMass,
+      mean: forward,
+      meanDeviationPct: 0,
+      fallbackReason: `Implied PDF mass ${totalMass.toFixed(2)} outside [0.70, 1.35]; lognormal model used.`,
+    };
+    return fallback;
   }
 
   let mean = 0;
@@ -139,6 +171,19 @@ export function buildImpliedDistribution(
     variance += diff * diff * probs[i];
   }
   const sd1 = Math.sqrt(Math.max(0, variance));
+  const meanDeviationPct = ((mean - forward) / forward) * 100;
+  // Risk-neutral mean must sit near the forward; a materially shifted
+  // PDF is a smile/differentiation artefact, not information.
+  if (Math.abs(meanDeviationPct) > 2) {
+    const fallback = buildLognormalDistribution(forward, tYears, fallbackSigma, nSteps);
+    fallback.diagnostics = {
+      totalMassBeforeNormalization: totalMass,
+      mean,
+      meanDeviationPct,
+      fallbackReason: `Implied PDF mean deviates ${meanDeviationPct.toFixed(2)}% from forward; lognormal model used.`,
+    };
+    return fallback;
+  }
 
   return {
     model: 'PDF',
@@ -148,5 +193,6 @@ export function buildImpliedDistribution(
     probs,
     expectedMove1Sd: sd1,
     expectedMove2Sd: sd1 * 2,
+    diagnostics: { totalMassBeforeNormalization: totalMass, mean, meanDeviationPct },
   };
 }

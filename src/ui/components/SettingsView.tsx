@@ -1,27 +1,141 @@
-import { useAppStore } from '../../store/useAppStore';
+import { useEffect, useState } from 'react';
+import { useAppStore, type NotificationPrefs } from '../../store/useAppStore';
 import { BROKER_PRESETS } from '../../engine/charges';
 import type { AutoOpenMode, BrokerPresetId, DayCountBasis, VolModel } from '../../types/strategy';
 import { ensurePages } from '../auto-open-client';
+import { setScannerPoolSize } from '../scanner-client';
+import { configuredSymbols, parseSymbolList, timestampWithAge } from '../utils/opportunities';
+import { DraftNumberInput } from './DraftNumberInput';
+import { WeightsEditor } from './WeightsEditor';
 
+const NOTIFICATION_LABELS: Record<keyof NotificationPrefs, string> = {
+  staleFeed: 'Stale feed',
+  wallBreak: 'Wall break',
+  ivSpike: 'IV spike',
+  scanner: 'Scanner state',
+  opportunity: 'New top opportunity',
+};
+
+/**
+ * Settings: pricing/charges/margin model, configurable universe, scanner
+ * pool, balanced weights, auto-open, freshness, notifications.
+ * Decision-support only — no capital/sizing/risk-limit settings exist.
+ * Light theme only; there is no theme toggle.
+ */
 export function SettingsView() {
   const settings = useAppStore((s) => s.settings);
-  const sizingConfig = useAppStore((s) => s.sizingConfig);
   const watchlist = useAppStore((s) => s.watchlist);
+  const scannerConfig = useAppStore((s) => s.scannerConfig);
   const updateSettings = useAppStore((s) => s.updateSettings);
-  const updateSizingConfig = useAppStore((s) => s.updateSizingConfig);
   const updateWatchlist = useAppStore((s) => s.updateWatchlist);
+  const updateScannerConfig = useAppStore((s) => s.updateScannerConfig);
   const autoOpenStatus = useAppStore((s) => s.autoOpenStatus);
+  const notificationLog = useAppStore((s) => s.notificationLog);
+  const storageError = useAppStore((s) => s.storageError);
+  const setToast = useAppStore((s) => s.setToast);
   const ao = settings.profit.autoOpen;
-  const setAo = (patch: Partial<typeof ao>) => updateSettings({ profit: { ...settings.profit, autoOpen: { ...ao, ...patch } } });
+  const setAo = (patch: Partial<typeof ao>) =>
+    updateSettings({ profit: { ...settings.profit, autoOpen: { ...ao, ...patch } } });
+
+  const [indicesDraft, setIndicesDraft] = useState(watchlist.indices.join(', '));
+  const [stocksDraft, setStocksDraft] = useState(watchlist.stocks.join(', '));
+  useEffect(() => setIndicesDraft(watchlist.indices.join(', ')), [watchlist.indices]);
+  useEffect(() => setStocksDraft(watchlist.stocks.join(', ')), [watchlist.stocks]);
+  const configuredCount = configuredSymbols(watchlist.indices, watchlist.stocks).length;
+
+  const commitSymbols = (kind: 'indices' | 'stocks', raw: string) => {
+    const parsed = parseSymbolList(raw);
+    if (parsed.length === 0) {
+      setToast(`${kind === 'indices' ? 'Indices' : 'Stocks'} list cannot be empty — keeping previous list.`);
+      if (kind === 'indices') setIndicesDraft(watchlist.indices.join(', '));
+      else setStocksDraft(watchlist.stocks.join(', '));
+      return;
+    }
+    updateWatchlist({ [kind]: parsed });
+    setToast(`Universe updated: ${configuredSymbols(
+      kind === 'indices' ? parsed : watchlist.indices,
+      kind === 'stocks' ? parsed : watchlist.stocks,
+    ).length} configured symbols.`);
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {storageError && (
+        <div className="card" role="alert" style={{ borderColor: 'var(--danger, #dc2626)' }}>{storageError}</div>
+      )}
+
+      <WeightsEditor />
+
       <div className="card">
-        <div className="card-title"><span>Pricing (Black-76) — light theme</span></div>
+        <div className="card-title"><span>Scanner Universe ({configuredCount} configured)</span></div>
+        <div className="field">
+          <label htmlFor="universe-indices">Indices (comma-separated)</label>
+          <textarea
+            id="universe-indices"
+            rows={2}
+            style={{ width: '100%', fontSize: 10 }}
+            value={indicesDraft}
+            onChange={(e) => setIndicesDraft(e.target.value)}
+            onBlur={(e) => commitSymbols('indices', e.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="universe-stocks">F&amp;O stocks (comma-separated)</label>
+          <textarea
+            id="universe-stocks"
+            rows={3}
+            style={{ width: '100%', fontSize: 10 }}
+            value={stocksDraft}
+            onChange={(e) => setStocksDraft(e.target.value)}
+            onBlur={(e) => commitSymbols('stocks', e.target.value)}
+          />
+        </div>
+        <div className="grid-3" style={{ marginTop: 6 }}>
+          <DraftNumberInput
+            id="scanner-pool"
+            label="Managed tab pool (8–12)"
+            value={scannerConfig.poolSize}
+            min={8}
+            max={12}
+            onCommit={(v) => {
+              updateScannerConfig({ poolSize: v });
+              void setScannerPoolSize(v);
+            }}
+          />
+          <DraftNumberInput
+            id="scanner-interval"
+            label="Refresh interval (sec)"
+            value={scannerConfig.intervalSec}
+            min={15}
+            max={600}
+            step={5}
+            onCommit={(v) => updateScannerConfig({ intervalSec: v })}
+          />
+          <div className="field">
+            <label htmlFor="scanner-scope">Scanner scope</label>
+            <select
+              id="scanner-scope"
+              value={scannerConfig.scope}
+              onChange={(e) => updateScannerConfig({ scope: e.target.value as 'all' | 'indices' })}
+            >
+              <option value="all">Indices + stocks ({configuredCount})</option>
+              <option value="indices">Indices only ({watchlist.indices.length})</option>
+            </select>
+          </div>
+        </div>
+        <div className="dim" style={{ fontSize: 10 }}>
+          The scanner rotates the configured universe through the managed tab pool.
+          Unrelated tabs are never closed or navigated.
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-title"><span>Pricing (Black-76) — light theme only</span></div>
         <div className="grid-2">
           <div className="field">
-            <label>Day Count Basis</label>
+            <label htmlFor="pricing-day-count">Day Count Basis</label>
             <select
+              id="pricing-day-count"
               value={settings.pricing.dayCountBasis}
               onChange={(e) => updateSettings({ pricing: { ...settings.pricing, dayCountBasis: e.target.value as DayCountBasis } })}
             >
@@ -29,20 +143,19 @@ export function SettingsView() {
               <option value="trading252">Trading (252 days)</option>
             </select>
           </div>
+          <DraftNumberInput
+            id="pricing-rfr"
+            label="Risk-Free Rate (%)"
+            value={Number((settings.pricing.riskFreeRate * 100).toFixed(2))}
+            min={0}
+            max={25}
+            step={0.25}
+            onCommit={(v) => updateSettings({ pricing: { ...settings.pricing, riskFreeRate: v / 100 } })}
+          />
           <div className="field">
-            <label>Risk-Free Rate (%)</label>
-            <input
-              type="number"
-              step="0.25"
-              value={(settings.pricing.riskFreeRate * 100).toFixed(2)}
-              onChange={(e) =>
-                updateSettings({ pricing: { ...settings.pricing, riskFreeRate: Math.max(0, Number(e.target.value) / 100) } })
-              }
-            />
-          </div>
-          <div className="field">
-            <label>Vol Smile Model</label>
+            <label htmlFor="pricing-vol-model">Vol Smile Model</label>
             <select
+              id="pricing-vol-model"
               value={settings.pricing.volModel}
               onChange={(e) => updateSettings({ pricing: { ...settings.pricing, volModel: e.target.value as VolModel } })}
             >
@@ -55,20 +168,17 @@ export function SettingsView() {
       </div>
 
       <div className="card">
-        <div className="card-title"><span>Broker & 2026 NSE Statutory Charges</span></div>
+        <div className="card-title"><span>Broker &amp; Statutory Charges (cost model)</span></div>
         <div className="grid-2" style={{ marginBottom: 6 }}>
           <div className="field">
-            <label>Broker Preset</label>
+            <label htmlFor="charges-preset">Broker Preset</label>
             <select
+              id="charges-preset"
               value={settings.charges.preset}
               onChange={(e) => {
                 const preset = e.target.value as BrokerPresetId;
                 updateSettings({
-                  charges: {
-                    ...settings.charges,
-                    preset,
-                    brokeragePerOrder: BROKER_PRESETS[preset].brokeragePerOrder,
-                  },
+                  charges: { ...settings.charges, preset, brokeragePerOrder: BROKER_PRESETS[preset].brokeragePerOrder },
                 });
               }}
             >
@@ -77,214 +187,81 @@ export function SettingsView() {
               ))}
             </select>
           </div>
-          <div className="field">
-            <label>Brokerage / Order (₹)</label>
-            <input
-              type="number"
-              value={settings.charges.brokeragePerOrder}
-              onChange={(e) =>
-                updateSettings({
-                  charges: { ...settings.charges, preset: 'custom', brokeragePerOrder: Number(e.target.value) || 0 },
-                })
-              }
-            />
-          </div>
-          <div className="field">
-            <label>STT Sell (%)</label>
-            <input
-              type="number"
-              step="0.01"
-              value={(settings.charges.sttSellPct * 100).toFixed(3)}
-              onChange={(e) =>
-                updateSettings({ charges: { ...settings.charges, sttSellPct: (Number(e.target.value) || 0) / 100 } })
-              }
-            />
-          </div>
-          <div className="field">
-            <label>NSE Txn (%)</label>
-            <input
-              type="number"
-              step="0.001"
-              value={(settings.charges.exchangeTxnPct * 100).toFixed(5)}
-              onChange={(e) =>
-                updateSettings({ charges: { ...settings.charges, exchangeTxnPct: (Number(e.target.value) || 0) / 100 } })
-              }
-            />
-          </div>
-          <div className="field">
-            <label>Stamp Buy (%)</label>
-            <input
-              type="number"
-              step="0.001"
-              value={(settings.charges.stampDutyBuyPct * 100).toFixed(4)}
-              onChange={(e) =>
-                updateSettings({ charges: { ...settings.charges, stampDutyBuyPct: (Number(e.target.value) || 0) / 100 } })
-              }
-            />
-          </div>
-          <div className="field">
-            <label>GST (%)</label>
-            <input
-              type="number"
-              value={(settings.charges.gstPct * 100).toFixed(0)}
-              onChange={(e) =>
-                updateSettings({ charges: { ...settings.charges, gstPct: (Number(e.target.value) || 0) / 100 } })
-              }
-            />
-          </div>
+          <DraftNumberInput id="charges-brokerage" label="Brokerage / Order (₹)"
+            value={settings.charges.brokeragePerOrder} min={0} max={1000}
+            onCommit={(v) => updateSettings({ charges: { ...settings.charges, preset: 'custom', brokeragePerOrder: v } })} />
+          <DraftNumberInput id="charges-stt" label="STT Sell (%)"
+            value={Number((settings.charges.sttSellPct * 100).toFixed(3))} min={0} max={5} step={0.01}
+            onCommit={(v) => updateSettings({ charges: { ...settings.charges, sttSellPct: v / 100 } })} />
+          <DraftNumberInput id="charges-txn" label="Exchange Txn (%)"
+            value={Number((settings.charges.exchangeTxnPct * 100).toFixed(5))} min={0} max={5} step={0.001}
+            onCommit={(v) => updateSettings({ charges: { ...settings.charges, exchangeTxnPct: v / 100 } })} />
+          <DraftNumberInput id="charges-stamp" label="Stamp Buy (%)"
+            value={Number((settings.charges.stampDutyBuyPct * 100).toFixed(4))} min={0} max={5} step={0.001}
+            onCommit={(v) => updateSettings({ charges: { ...settings.charges, stampDutyBuyPct: v / 100 } })} />
+          <DraftNumberInput id="charges-gst" label="GST (%)"
+            value={Number((settings.charges.gstPct * 100).toFixed(0))} min={0} max={50}
+            onCommit={(v) => updateSettings({ charges: { ...settings.charges, gstPct: v / 100 } })} />
         </div>
-        <div style={{ display: 'flex', gap: 12, fontSize: 11 }}>
+        <div style={{ display: 'flex', gap: 12, fontSize: 11, flexWrap: 'wrap' }}>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <input
-              type="checkbox"
-              checked={settings.charges.includeRoundTrip}
-              onChange={(e) => updateSettings({ charges: { ...settings.charges, includeRoundTrip: e.target.checked } })}
-            />
-            Round-trip (Entry + Exit)
+            <input type="checkbox" checked={settings.charges.includeRoundTrip}
+              onChange={(e) => updateSettings({ charges: { ...settings.charges, includeRoundTrip: e.target.checked } })} />
+            Include round-trip costs in EV
           </label>
           <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <input
-              type="checkbox"
-              checked={settings.charges.includeExerciseStt}
-              onChange={(e) => updateSettings({ charges: { ...settings.charges, includeExerciseStt: e.target.checked } })}
-            />
+            <input type="checkbox" checked={settings.charges.includeExerciseStt}
+              onChange={(e) => updateSettings({ charges: { ...settings.charges, includeExerciseStt: e.target.checked } })} />
             Exercise STT
           </label>
         </div>
       </div>
 
       <div className="card">
-        <div className="card-title"><span>Margin Model Parameters (Local Fallback)</span></div>
+        <div className="card-title"><span>Margin Estimate Parameters (display / ROI denominator)</span></div>
         <div className="grid-2">
-          <div className="field">
-            <label>Index SPAN %</label>
-            <input
-              type="number"
-              step="0.5"
-              value={(settings.margin.indexSpanPct * 100).toFixed(1)}
-              onChange={(e) =>
-                updateSettings({ margin: { ...settings.margin, indexSpanPct: (Number(e.target.value) || 0) / 100 } })
-              }
-            />
-          </div>
-          <div className="field">
-            <label>Index ELM %</label>
-            <input
-              type="number"
-              step="0.5"
-              value={(settings.margin.indexElmPct * 100).toFixed(1)}
-              onChange={(e) =>
-                updateSettings({ margin: { ...settings.margin, indexElmPct: (Number(e.target.value) || 0) / 100 } })
-              }
-            />
-          </div>
-          <div className="field">
-            <label>Stock SPAN %</label>
-            <input
-              type="number"
-              step="0.5"
-              value={(settings.margin.stockSpanPct * 100).toFixed(1)}
-              onChange={(e) =>
-                updateSettings({ margin: { ...settings.margin, stockSpanPct: (Number(e.target.value) || 0) / 100 } })
-              }
-            />
-          </div>
-          <div className="field">
-            <label>Manual Margin Override ₹</label>
-            <input
-              type="number"
-              placeholder="Auto"
-              value={settings.margin.manualOverride ?? ''}
-              onChange={(e) =>
-                updateSettings({ margin: { ...settings.margin, manualOverride: e.target.value ? Number(e.target.value) : null } })
-              }
-            />
-          </div>
+          <DraftNumberInput id="margin-index-span" label="Index SPAN %"
+            value={Number((settings.margin.indexSpanPct * 100).toFixed(1))} min={0} max={100} step={0.5}
+            onCommit={(v) => updateSettings({ margin: { ...settings.margin, indexSpanPct: v / 100 } })} />
+          <DraftNumberInput id="margin-index-elm" label="Index ELM %"
+            value={Number((settings.margin.indexElmPct * 100).toFixed(1))} min={0} max={100} step={0.5}
+            onCommit={(v) => updateSettings({ margin: { ...settings.margin, indexElmPct: v / 100 } })} />
+          <DraftNumberInput id="margin-stock-span" label="Stock SPAN %"
+            value={Number((settings.margin.stockSpanPct * 100).toFixed(1))} min={0} max={100} step={0.5}
+            onCommit={(v) => updateSettings({ margin: { ...settings.margin, stockSpanPct: v / 100 } })} />
+          <DraftNumberInput id="margin-stock-elm" label="Stock ELM %"
+            value={Number((settings.margin.stockElmPct * 100).toFixed(1))} min={0} max={100} step={0.5}
+            onCommit={(v) => updateSettings({ margin: { ...settings.margin, stockElmPct: v / 100 } })} />
+        </div>
+        <div className="dim" style={{ fontSize: 10 }}>
+          Margin is an estimate for ROI labelling only; it never filters or sizes a recommendation.
         </div>
       </div>
-
-      <div className="card">
-        <div className="card-title"><span>Account Capital &amp; Risk Sizing</span></div>
-        <div className="grid-2">
-          <div className="field">
-            <label>Account Capital (₹)</label>
-            <input
-              type="number"
-              step="25000"
-              value={sizingConfig.accountCapital}
-              onChange={(e) => updateSizingConfig({ accountCapital: Math.max(10000, Number(e.target.value) || 0) })}
-            />
-          </div>
-          <div className="field">
-            <label>Max Risk / Trade (%)</label>
-            <input
-              type="number"
-              step="0.25"
-              value={sizingConfig.maxRiskPctPerTrade}
-              onChange={(e) => updateSizingConfig({ maxRiskPctPerTrade: Math.max(0.1, Number(e.target.value) || 1) })}
-            />
-          </div>
-          <div className="field">
-            <label>Max Margin Util (%)</label>
-            <input
-              type="number"
-              step="5"
-              value={sizingConfig.maxMarginUtilPct}
-              onChange={(e) => updateSizingConfig({ maxMarginUtilPct: Math.max(5, Math.min(100, Number(e.target.value) || 35)) })}
-            />
-          </div>
-          <div className="field">
-            <label>Kelly Fraction</label>
-            <input
-              type="number"
-              step="0.05"
-              min="0.05"
-              max="1"
-              value={sizingConfig.kellyFraction}
-              onChange={(e) => updateSizingConfig({ kellyFraction: Math.max(0.05, Math.min(1, Number(e.target.value) || 0.25)) })}
-            />
-          </div>
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="card-title"><span>Scanner Stock Watchlist (comma-separated)</span></div>
-        <textarea
-          rows={3}
-          style={{ width: '100%', fontSize: 10 }}
-          value={watchlist.stocks.join(', ')}
-          onChange={(e) =>
-            updateWatchlist({
-              stocks: e.target.value
-                .split(',')
-                .map((x) => x.trim().toUpperCase())
-                .filter(Boolean),
-            })
-          }
-        />
-      </div>
-
 
       <div className="card">
         <div className="card-title"><span>Auto-Open Important Pages</span></div>
         <div className="grid-2">
-          <div className="field"><label>Mode</label>
-            <select aria-label="Auto-open mode" value={ao.mode} onChange={(e) => setAo({ mode: e.target.value as AutoOpenMode })}>
+          <div className="field">
+            <label htmlFor="auto-open-mode">Mode</label>
+            <select id="auto-open-mode" value={ao.mode} onChange={(e) => setAo({ mode: e.target.value as AutoOpenMode })}>
               <option value="off">Off</option>
               <option value="when-needed">When needed (recommended)</option>
               <option value="startup-and-needed">On Chrome startup + when needed</option>
-            </select></div>
-          <div className="field"><label>Pin auto-opened tabs</label>
-            <select aria-label="Pin auto-opened tabs" value={ao.pinTabs ? 'on' : 'off'} onChange={(e) => setAo({ pinTabs: e.target.value === 'on' })}>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="auto-open-pin">Pin auto-opened tabs</label>
+            <select id="auto-open-pin" value={ao.pinTabs ? 'on' : 'off'}
+              onChange={(e) => setAo({ pinTabs: e.target.value === 'on' })}>
               <option value="off">Off</option><option value="on">On</option>
-            </select></div>
+            </select>
+          </div>
         </div>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 11, marginTop: 6 }}>
           {([
             ['optionChain', 'Option Chain'],
             ['liveCharts', 'Live Options Charts'],
             ['openInterest', 'Open Interest'],
-            ['positions', 'Positions (Exit & Risk only)'],
           ] as const).map(([key, label]) => (
             <label key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <input type="checkbox" checked={ao[key]} onChange={(e) => setAo({ [key]: e.target.checked })} />
@@ -294,9 +271,7 @@ export function SettingsView() {
         </div>
         <div className="dim" style={{ fontSize: 10, marginTop: 6 }}>
           Missing pages open in background tabs (no focus steal), symbol-aware with no duplicates.
-          If you close an auto-opened page, SensiEdge waits ~5 minutes before reopening it.
-          <strong> Builder is never auto-opened</strong> — it stays explicit and gated by freshness/NO-TRADE/kill switch.
-          Positions uses the parser-supported <span className="mono">/positions</span> route; verify it once in your Chrome.
+          <strong> Builder is never auto-opened</strong> — it is a manual hand-off with a freshness warning.
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
           <button className="btn btn-xs btn-primary" onClick={() => void ensurePages({ trigger: 'manual', manual: true, toast: true })}>
@@ -310,53 +285,66 @@ export function SettingsView() {
         </div>
       </div>
 
-            <div className="card">
-        <div className="card-title"><span>Profit Core — Freshness, Spreads & Risk Limits</span></div>
-        <div className="grid-2">
-          <div className="field"><label>Freshness gate (sec, 0=off)</label>
-            <input type="number" value={settings.profit.freshnessMaxAgeSec}
-              onChange={(e) => updateSettings({ profit: { ...settings.profit, freshnessMaxAgeSec: Math.max(0, Number(e.target.value) || 0) } })} /></div>
-          <div className="field"><label>Max spread % (bid/ask)</label>
-            <input type="number" value={settings.profit.maxSpreadPct}
-              onChange={(e) => updateSettings({ profit: { ...settings.profit, maxSpreadPct: Math.max(0, Number(e.target.value) || 0) } })} /></div>
-          <div className="field"><label>Max quote age (sec)</label>
-            <input type="number" value={settings.profit.maxQuoteAgeSec}
-              onChange={(e) => updateSettings({ profit: { ...settings.profit, maxQuoteAgeSec: Math.max(0, Number(e.target.value) || 0) } })} /></div>
-          <div className="field"><label>Daily loss limit % capital</label>
-            <input type="number" step="0.5" value={settings.profit.dailyLossLimitPct}
-              onChange={(e) => updateSettings({ profit: { ...settings.profit, dailyLossLimitPct: Math.max(0, Number(e.target.value) || 0) } })} /></div>
-          <div className="field"><label>Max open positions</label>
-            <input type="number" value={settings.profit.maxPositions}
-              onChange={(e) => updateSettings({ profit: { ...settings.profit, maxPositions: Math.max(1, Number(e.target.value) || 1) } })} /></div>
-          <div className="field"><label>Drawdown stop %</label>
-            <input type="number" step="1" value={settings.profit.drawdownStopPct}
-              onChange={(e) => updateSettings({ profit: { ...settings.profit, drawdownStopPct: Math.max(0, Number(e.target.value) || 0) } })} /></div>
-          <div className="field"><label>Smart alerts</label>
-            <select value={settings.profit.alertsEnabled ? 'on' : 'off'}
-              onChange={(e) => updateSettings({ profit: { ...settings.profit, alertsEnabled: e.target.value === 'on' } })}>
-              <option value="on">On</option><option value="off">Off</option>
-            </select></div>
-        </div>
-        <div className="dim" style={{ fontSize: 10 }}>Stale chain beyond the freshness gate = NO-TRADE. Bid/ask is used when Sensibull provides it; otherwise legs are labelled LTP-priced.</div>
-      </div>
-<div className="card">
-        <div className="card-title"><span>Exchange Freeze Quantities (Order Slicing)</span></div>
+      <div className="card">
+        <div className="card-title"><span>Freshness &amp; Quote Quality</span></div>
         <div className="grid-3">
-          {Object.entries(settings.freezeQtyMap).map(([sym, qty]) => (
-            <div key={sym} className="field">
-              <label>{sym}</label>
+          <DraftNumberInput id="freshness-gate" label="Freshness label (sec)"
+            value={settings.profit.freshnessMaxAgeSec} min={0} max={3600}
+            onCommit={(v) => updateSettings({ profit: { ...settings.profit, freshnessMaxAgeSec: v } })} />
+          <DraftNumberInput id="max-spread" label="Max spread % (bid/ask)"
+            value={settings.profit.maxSpreadPct} min={0} max={100}
+            onCommit={(v) => updateSettings({ profit: { ...settings.profit, maxSpreadPct: v } })} />
+          <DraftNumberInput id="max-quote-age" label="Max quote age (sec)"
+            value={settings.profit.maxQuoteAgeSec} min={0} max={3600}
+            onCommit={(v) => updateSettings({ profit: { ...settings.profit, maxQuoteAgeSec: v } })} />
+        </div>
+        <div className="dim" style={{ fontSize: 10 }}>
+          Data older than the freshness label is shown as STALE (and Builder warns);
+          it is not hidden. Bid/ask is used when Sensibull provides it; otherwise legs are labelled LTP-priced.
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-title"><span>Notifications (never gate recommendations)</span></div>
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11 }}>
+          <input type="checkbox" checked={settings.profit.alertsEnabled}
+            onChange={(e) => updateSettings({ profit: { ...settings.profit, alertsEnabled: e.target.checked } })} />
+          Notifications enabled
+        </label>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 11, marginTop: 6 }}>
+          {(Object.keys(NOTIFICATION_LABELS) as Array<keyof NotificationPrefs>).map((key) => (
+            <label key={key} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <input
-                type="number"
-                value={qty}
+                type="checkbox"
+                checked={settings.profit.notifications[key]}
+                disabled={!settings.profit.alertsEnabled}
                 onChange={(e) =>
                   updateSettings({
-                    freezeQtyMap: { ...settings.freezeQtyMap, [sym]: Math.max(0, Number(e.target.value) || 0) },
+                    profit: {
+                      ...settings.profit,
+                      notifications: { ...settings.profit.notifications, [key]: e.target.checked },
+                    },
                   })
                 }
               />
-            </div>
+              {NOTIFICATION_LABELS[key]}
+            </label>
           ))}
         </div>
+        {notificationLog.length > 0 && (
+          <details style={{ marginTop: 8 }}>
+            <summary className="muted" style={{ cursor: 'pointer', fontSize: 10 }}>
+              Notification log ({notificationLog.length})
+            </summary>
+            <div style={{ fontSize: 10, marginTop: 4 }}>
+              {notificationLog.slice(0, 20).map((n) => (
+                <div key={n.id}>
+                  {timestampWithAge(n.ts)} • [{n.type}] {n.title} — {n.message}
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
       </div>
     </div>
   );

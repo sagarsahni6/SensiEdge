@@ -49,7 +49,7 @@ export function SnapshotsView() {
         <div className="card-title">
           <span>Intraday Deltas ({symbol})</span>
           <div style={{ display: 'flex', gap: 4 }}>
-            <button className="btn btn-xs" onClick={refresh}><RefreshCw size={11} /></button>
+            <button className="btn btn-xs" aria-label="Refresh snapshots" onClick={refresh}><RefreshCw size={11} /></button>
             <button className="btn btn-xs btn-danger" onClick={handleClear}>
               <Trash2 size={11} /> Clear History
             </button>

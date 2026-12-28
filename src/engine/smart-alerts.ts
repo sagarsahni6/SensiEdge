@@ -3,7 +3,7 @@ import { liveStatus } from './realtime';
 
 /**
  * Smart alerts (Tier 3 #14): wall break, IV spike, stale feed.
- * Gamma TRIGGERED and position TP/SL alerts fire from their own views.
+ * Notification-only market alerts; they never gate recommendations or Builder.
  * Telegram intentionally skipped: a bot token in extension storage
  * would be readable by any extension-page XSS and adds third-party
  * egress, breaking the local-only promise. Chrome notifications only.
@@ -41,7 +41,7 @@ export function evaluateSmartAlerts(
       alerts.push({
         key: `wall-break-call-${m.underlying}-${prev.callWallStrike}`,
         title: `Wall break ${m.underlying}`,
-        message: `Spot ${Math.round(spot)} broke call wall ${prev.callWallStrike} — upside gamma squeeze risk; avoid naked call shorts.`,
+        message: `Spot ${Math.round(spot)} broke call wall ${prev.callWallStrike} — upside gamma squeeze risk; review undefined-risk labels before any manual decision.`,
         level: 'CRITICAL',
       });
     }
@@ -49,7 +49,7 @@ export function evaluateSmartAlerts(
       alerts.push({
         key: `wall-break-put-${m.underlying}-${prev.putWallStrike}`,
         title: `Wall break ${m.underlying}`,
-        message: `Spot ${Math.round(spot)} broke put wall ${prev.putWallStrike} — downside acceleration risk; avoid naked put shorts.`,
+        message: `Spot ${Math.round(spot)} broke put wall ${prev.putWallStrike} — downside acceleration risk; review undefined-risk labels before any manual decision.`,
         level: 'CRITICAL',
       });
     }
@@ -58,7 +58,7 @@ export function evaluateSmartAlerts(
     alerts.push({
       key: `iv-spike-${m.underlying}-${Math.round(last.ts / 300_000)}`,
       title: `IV spike ${m.underlying}`,
-      message: `ATM IV ${prev.atmIv}% → ${last.atmIv}% (+${(last.atmIv - prev.atmIv).toFixed(1)}pts) — short vol danger, check exits.`,
+      message: `ATM IV ${prev.atmIv}% → ${last.atmIv}% (+${(last.atmIv - prev.atmIv).toFixed(1)}pts) — volatility expansion; review regime fit and data freshness.`,
       level: 'WARN',
     });
   }

@@ -106,5 +106,17 @@ export function GreekCurveChart({ points, metric, spot, height = 225 }: GreekCur
     );
   }, [points, metric, spot ]);
 
-  return <div ref={ref} style={{ width: '100%', height }} />;
+  if (points.length === 0) {
+    return (
+      <div role="img" aria-label={`${META[metric].label} curve at spot ${Math.round(spot)}` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
+        No chart data yet.
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div ref={ref} role="img" aria-label={`${META[metric].label} curve at spot ${Math.round(spot)}`} style={{ width: '100%', height }} />
+      <div className="dim" style={{ fontSize: 9.5 }}>{`${META[metric].label} curve at spot ${Math.round(spot)}`}</div>
+    </div>
+  );
 }

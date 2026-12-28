@@ -65,7 +65,7 @@ export function buildExpiryVolSmile(chain: ExpiryChainData): ExpiryVolSmile {
       ? chain.atmIv
       : points.length > 0
         ? points.reduce((best, p) => (Math.abs(p.strike - fwd) < Math.abs(best.strike - fwd) ? p : best), points[0]).iv
-        : 0.14;
+        : 0; // unavailable, not an assumed 14%
 
   return { expiry: chain.expiry, forward: fwd, atmIv, points };
 }
@@ -154,6 +154,9 @@ export function buildTermStructure(
     return { points, slopePts: null, regime: 'SINGLE' };
   }
 
+  if (points.some((pt) => pt.atmIvPct <= 0)) {
+    return { points, slopePts: null, regime: 'SINGLE' };
+  }
   const near = points[0].atmIvPct;
   const far = points[points.length - 1].atmIvPct;
   const slopePts = far - near;

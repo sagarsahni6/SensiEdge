@@ -219,5 +219,17 @@ export function PayoffChart({
     );
   }, [curve, compareCurve, overlayCurves, spot, breakevens, callWall, putWall, maxPain, expectedMove1Sd ]);
 
-  return <div ref={ref} style={{ width: '100%', height }} />;
+  if (curve.length === 0) {
+    return (
+      <div role="img" aria-label={`Payoff chart at spot ${Math.round(spot)}, breakevens ${breakevens.length ? breakevens.map((b) => Math.round(b)).join(', ') : 'none'}` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
+        No chart data yet.
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div ref={ref} role="img" aria-label={`Payoff chart at spot ${Math.round(spot)}, breakevens ${breakevens.length ? breakevens.map((b) => Math.round(b)).join(', ') : 'none'}`} style={{ width: '100%', height }} />
+      <div className="dim" style={{ fontSize: 9.5 }}>{`Payoff chart at spot ${Math.round(spot)}, breakevens ${breakevens.length ? breakevens.map((b) => Math.round(b)).join(', ') : 'none'}`}</div>
+    </div>
+  );
 }

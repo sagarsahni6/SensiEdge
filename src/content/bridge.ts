@@ -5,7 +5,7 @@ import { parseCurrentPageDom } from './page-router';
 
 /**
  * ISOLATED-world content script bridge.
- * - Receives nonce-verified passive JSON/WS payloads from `main-tap.js`.
+ * - Receives passive JSON/WS payloads from `main-tap.js`. The page-world nonce is observable and is not authentication; SW validates ingest.
  * - Runs semantic DOM fallback parsing immediately + on throttled DOM mutations / route changes.
  * - Relays normalized INGEST events to the background MV3 service worker.
  * - Handles explicit user-triggered read-only fetches (e.g. Load Missing Expiries).
@@ -26,7 +26,15 @@ import { parseCurrentPageDom } from './page-router';
   >();
 
   function getActiveSymbol(): string {
-    return extractSymbolFromUrl(window.location.href) ?? 'NIFTY';
+    return extractSymbolFromUrl(window.location.href) ?? '';
+  }
+  const commandTimes: number[] = [];
+  function commandRateOk(): boolean {
+    const now = Date.now();
+    while (commandTimes.length && now - commandTimes[0] > 60_000) commandTimes.shift();
+    if (commandTimes.length >= 120) return false;
+    commandTimes.push(now);
+    return true;
   }
 
   function safeSend(msg: unknown): void {
@@ -113,6 +121,7 @@ import { parseCurrentPageDom } from './page-router';
   runDomSnapshot();
   window.setTimeout(runDomSnapshot, 1800);
   window.setInterval(() => {
+    if (document.hidden) return; // pool/background tabs rely on API/WS; avoid DOM poll flood
     if (window.location.href !== lastUrl) {
       lastUrl = window.location.href;
       scheduleDomSnapshot(500);
@@ -138,9 +147,11 @@ import { parseCurrentPageDom } from './page-router';
   chrome.runtime.onMessage.addListener(
     (
       msg: { type?: string; url?: string; underlying?: string; action?: string; legs?: unknown[] },
-      _sender,
+      sender,
       sendResponse,
     ) => {
+      if (sender.id !== chrome.runtime.id) return false;
+      if (!commandRateOk()) { sendResponse({ ok: false, error: 'Extension command rate limit reached; backing off.' } satisfies RuntimeResponse); return false; }
       if (msg?.type === 'FORCE_DOM_SNAPSHOT') {
         runDomSnapshot();
         sendResponse({ ok: true } satisfies RuntimeResponse);

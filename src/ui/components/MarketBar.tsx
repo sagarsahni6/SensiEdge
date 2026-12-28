@@ -3,6 +3,7 @@ import { DownloadCloud, ExternalLink, LayoutGrid, RefreshCw } from 'lucide-react
 import { liveStatus } from '../../engine/realtime';
 import { getActiveMarket, useAppStore } from '../../store/useAppStore';
 import { fmtAge, fmtPrice } from '../utils/format';
+import { timestampWithAge } from '../utils/opportunities';
 import { autoOpenSummary, ensurePages } from '../auto-open-client';
 
 interface MarketBarProps {
@@ -210,7 +211,7 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
               {pillForPage('BLD', 'option-strategy-builder')}
             </div>
             <span className="dim mono" style={{ fontSize: 10, whiteSpace: 'nowrap' }}>
-              {Object.keys(market.chains).length} exp • Lot {market.lotSize} • {fmtAge(market.lastUpdatedAt)}
+              {Object.keys(market.chains).length} exp • Lot {market.lotSize} • updated {timestampWithAge(market.lastUpdatedAt, nowMs)}
             </span>
           </div>
         </>

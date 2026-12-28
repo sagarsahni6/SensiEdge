@@ -1,0 +1,732 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Bookmark, Download, ExternalLink, Pause, Play, Radar, RefreshCw, Square, Wrench,
+} from 'lucide-react';
+import { toEngineFilters, useAppStore } from '../../store/useAppStore';
+import { generateRankedStrategies } from '../../engine/generator';
+import { classifyRegime } from '../../engine/regime';
+import { liveStatus } from '../../engine/realtime';
+import { fmtInr } from '../utils/format';
+import {
+  assignWinnerCategories,
+  configuredSymbols,
+  dedupeOpportunities,
+  filterSortOpportunities,
+  formatIst,
+  rerankOpportunities,
+  rewardRiskLabel,
+  snapshotOpportunity,
+  timestampWithAge,
+  toOpportunityRow,
+  WEIGHT_KEYS,
+  WEIGHT_LABELS,
+  type EnrichedStrategy,
+  type OpportunityRow,
+  type OpportunitySortKey,
+} from '../utils/opportunities';
+import {
+  closeManagedTabs,
+  getScannerStatus,
+  openSensibullPage,
+  pauseScanner,
+  refreshSymbol,
+  resumeScanner,
+  sensibullChainUrl,
+  sensibullChartUrl,
+  sensibullHomeUrl,
+  setScannerPoolSize,
+  startScanner,
+  stopScanner,
+} from '../scanner-client';
+import { ensurePages } from '../auto-open-client';
+import { exportOpportunitiesCsv, triggerDownload } from '../../exports/csv-export';
+import { serializeSavedOpportunityJson } from '../../exports/json-export';
+import { copyStrategySummary, openInSensibullBuilder } from '../../exports/builder-bridge';
+import { WeightsEditor } from './WeightsEditor';
+
+/** Bounded cross-symbol generation from hub data (debounced by caller). */
+export function generateOpportunities(): { rows: OpportunityRow[]; generatedAt: number } {
+  const s = useAppStore.getState();
+  const hub = s.hub;
+  const generatedAt = Date.now();
+  if (!hub) return { rows: [], generatedAt };
+  const universe = new Set(
+    s.scannerConfig.scope === 'indices'
+      ? configuredSymbols(s.watchlist.indices, [])
+      : configuredSymbols(s.watchlist.indices, s.watchlist.stocks),
+  );
+  const rows: OpportunityRow[] = [];
+  for (const market of Object.values(hub.underlyings)) {
+    if (!universe.has(market.underlying.toUpperCase())) continue;
+    if (Object.keys(market.chains).length === 0) continue;
+    try {
+      const gen = generateRankedStrategies({
+        market,
+        filters: { ...toEngineFilters(s.filters, s.settings), maxResults: 6, candidateBudget: 360 },
+        pricing: s.settings.pricing,
+        charges: s.settings.charges,
+        margin: s.settings.margin,
+        nowMs: generatedAt,
+      });
+      const regimeLabel = classifyRegime(market, s.snapshots).label;
+      for (const strat of gen.strategies.slice(0, 6)) {
+        rows.push(
+          toOpportunityRow(market.underlying, strat as EnrichedStrategy, s.filters.weights, {
+            dataUpdatedAt: market.lastUpdatedAt,
+            regimeLabel,
+            nowMs: generatedAt,
+            freshnessMaxAgeSec: s.settings.profit.freshnessMaxAgeSec,
+          }),
+        );
+      }
+    } catch {
+      // One bad symbol must not blank the dashboard; scanner status shows failures.
+    }
+  }
+  return {
+    rows: assignWinnerCategories(dedupeOpportunities(rows)).sort(
+      (a, b) => b.breakdown.total - a.breakdown.total,
+    ),
+    generatedAt,
+  };
+}
+
+export function DashboardView() {
+  const hub = useAppStore((s) => s.hub);
+  const settings = useAppStore((s) => s.settings);
+  const watchlist = useAppStore((s) => s.watchlist);
+  const scannerStatus = useAppStore((s) => s.scannerStatus);
+  const scannerConfig = useAppStore((s) => s.scannerConfig);
+  const updateScannerConfig = useAppStore((s) => s.updateScannerConfig);
+  const opportunities = useAppStore((s) => s.opportunities);
+  const opportunitiesGeneratedAt = useAppStore((s) => s.opportunitiesGeneratedAt);
+  const setOpportunities = useAppStore((s) => s.setOpportunities);
+  const filters = useAppStore((s) => s.opportunityFilters);
+  const updateFilters = useAppStore((s) => s.updateOpportunityFilters);
+  const weights = useAppStore((s) => s.filters.weights);
+  const selectedId = useAppStore((s) => s.selectedOpportunityId);
+  const selectOpportunity = useAppStore((s) => s.selectOpportunity);
+  const setActiveUnderlying = useAppStore((s) => s.setActiveUnderlying);
+  const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const setToast = useAppStore((s) => s.setToast);
+  const saveOpportunity = useAppStore((s) => s.saveOpportunity);
+  const saved = useAppStore((s) => s.savedOpportunities);
+  const compareIds = useAppStore((s) => s.compareIds);
+  const toggleCompare = useAppStore((s) => s.toggleCompare);
+  const loadStrategyIntoBuilder = useAppStore((s) => s.loadStrategyIntoBuilder);
+  const storageError = useAppStore((s) => s.storageError);
+  const [showWeights, setShowWeights] = useState(false);
+  const [nowMs, setNowMs] = useState(Date.now());
+  const lastGenRef = useRef(0);
+  const genTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    void getScannerStatus();
+    const id = window.setInterval(() => void getScannerStatus(), 10_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const regenerate = useCallback(() => {
+    lastGenRef.current = Date.now();
+    const { rows, generatedAt } = generateOpportunities();
+    setOpportunities(rows, generatedAt);
+  }, [setOpportunities]);
+
+  // Bounded/debounced regeneration: at most every 15s while hub data flows.
+  const hubSignature = hub
+    ? Object.values(hub.underlyings)
+        .map((m) => `${m.underlying}:${Object.keys(m.chains).length}`)
+        .sort()
+        .join(',')
+    : '';
+  useEffect(() => {
+    if (!hubSignature) return;
+    const since = Date.now() - lastGenRef.current;
+    if (since >= 15_000) {
+      regenerate();
+      return;
+    }
+    if (genTimerRef.current) window.clearTimeout(genTimerRef.current);
+    genTimerRef.current = window.setTimeout(regenerate, 15_000 - since);
+    return () => {
+      if (genTimerRef.current) window.clearTimeout(genTimerRef.current);
+    };
+  }, [hubSignature, regenerate]);
+
+  // Instant re-rank from cached metrics when weights change.
+  const ranked = useMemo(() => rerankOpportunities(opportunities, weights), [opportunities, weights]);
+  const visible = useMemo(
+    () => filterSortOpportunities(assignWinnerCategories(ranked), filters),
+    [ranked, filters],
+  );
+  const selected = visible.find((r) => r.id === selectedId) ?? ranked.find((r) => r.id === selectedId) ?? null;
+  const top = ranked.find((r) => !r.stale) ?? ranked[0] ?? null;
+
+  const configured = configuredSymbols(watchlist.indices, watchlist.stocks);
+  const configuredCount = scannerStatus?.configuredCount ?? configured.length;
+  const hubSymbols = hub ? Object.values(hub.underlyings) : [];
+  const staleLocal = hubSymbols.filter(
+    (m) => nowMs - m.lastUpdatedAt > settings.profit.freshnessMaxAgeSec * 1000,
+  ).length;
+  const scannedCount = scannerStatus?.scannedCount ?? hubSymbols.filter((m) => Object.keys(m.chains).length > 0).length;
+  const staleCount = scannerStatus?.staleCount ?? staleLocal;
+  const failedCount = scannerStatus?.failedCount ?? 0;
+  const activeMarket = hub?.activeUnderlying ? hub.underlyings[hub.activeUnderlying] : hubSymbols[0];
+  const live = liveStatus(activeMarket ?? null, nowMs, settings.profit.freshnessMaxAgeSec);
+  const regimeLabel = activeMarket
+    ? classifyRegime(activeMarket, useAppStore.getState().snapshots).label
+    : 'Unclear';
+  const scannerState = scannerStatus?.state ?? 'idle';
+  const symbolsInRows = [...new Set(ranked.map((r) => r.symbol))].sort();
+  const expiriesInRows = [...new Set(ranked.map((r) => r.expiry))].sort();
+
+  const scannerAction = async (label: string, run: () => Promise<{ ok?: boolean; error?: string; message?: string; scanner?: unknown } | undefined>) => {
+    const resp = await run();
+    if (resp?.error) setToast(`${label}: ${resp.error}`);
+    else if (resp?.message) setToast(resp.message);
+    else if (!resp?.scanner) setToast(`${label} sent. Scanner status unavailable yet — is the service worker updated?`);
+    void getScannerStatus();
+  };
+
+  const start = () =>
+    scannerAction('Start scanner', () =>
+      startScanner({
+        symbols: scannerConfig.scope === 'indices' ? watchlist.indices : configured,
+        poolSize: scannerConfig.poolSize,
+        intervalSec: scannerConfig.intervalSec,
+      }),
+    );
+
+  const handleBuilder = async (row: OpportunityRow) => {
+    const first = await openInSensibullBuilder(
+      row.strategy.name,
+      row.symbol,
+      row.strategy.legs,
+      row.strategy.analytics,
+      row.strategy.rationale,
+      { dataUpdatedAt: row.dataUpdatedAt, freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec },
+    );
+    if (first.needsStaleAck) {
+      if (window.confirm(`${first.warning}\n\nOpen Sensibull Builder anyway (manual hand-off, no order placed)?`)) {
+        const second = await openInSensibullBuilder(
+          row.strategy.name,
+          row.symbol,
+          row.strategy.legs,
+          row.strategy.analytics,
+          row.strategy.rationale,
+          {
+            dataUpdatedAt: row.dataUpdatedAt,
+            freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec,
+            acknowledgeStale: true,
+          },
+        );
+        setToast(second.message);
+      }
+      return;
+    }
+    setToast(first.message);
+  };
+
+  const sortHeader = (label: string, key: OpportunitySortKey) => (
+    <th key={key} aria-sort={filters.sortKey === key ? (filters.sortDir === 'asc' ? 'ascending' : 'descending') : undefined}>
+      <button
+        className="btn btn-xs"
+        aria-label={`Sort by ${label}`}
+        onClick={() =>
+          updateFilters({
+            sortKey: key,
+            sortDir: filters.sortKey === key && filters.sortDir === 'desc' ? 'asc' : 'desc',
+          })
+        }
+      >
+        {label}{filters.sortKey === key ? (filters.sortDir === 'asc' ? ' ↑' : ' ↓') : ''}
+      </button>
+    </th>
+  );
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {storageError && (
+        <div className="card" role="alert" style={{ borderColor: 'var(--danger, #dc2626)' }}>
+          {storageError}
+        </div>
+      )}
+
+      <section className="card" aria-label="Scanner and market status">
+        <div className="card-title">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <Radar size={13} aria-hidden="true" /> Live Dashboard — Decision Support Only
+          </span>
+          <span className={`tag ${scannerState === 'running' ? 'bull' : scannerState === 'paused' ? 'warn' : ''}`}>
+            Scanner: {scannerState}
+          </span>
+        </div>
+        <div className="grid-3 mono" style={{ fontSize: 10.5, gap: 6 }}>
+          <div>Market ({activeMarket?.underlying ?? '—'}): <strong>{live.status}</strong>{live.ageSec !== null ? ` ${live.ageSec}s` : ''}</div>
+          <div>Configured: <strong>{configuredCount}</strong> ({watchlist.indices.length} indices + {watchlist.stocks.length} stocks)</div>
+          <div>Scanned: <strong>{scannedCount}</strong> • Stale: <strong>{staleCount}</strong> • Failed: <strong>{failedCount}</strong></div>
+          <div>Managed tabs: <strong>{scannerStatus ? scannerStatus.managedTabs.length : 'unavailable'}</strong> • Pool: <strong>{scannerStatus?.poolSize ?? scannerConfig.poolSize}</strong></div>
+          <div>Last refresh: {timestampWithAge(scannerStatus?.lastRefreshAt ?? opportunitiesGeneratedAt, nowMs)}</div>
+          <div>Next refresh: {scannerStatus?.nextRefreshAt ? timestampWithAge(scannerStatus.nextRefreshAt, nowMs) : 'unavailable'}</div>
+          <div>Regime ({activeMarket?.underlying ?? '—'}): <strong>{regimeLabel}</strong></div>
+          <div>Valid strategies: <strong>{ranked.length}</strong> across {symbolsInRows.length} symbols</div>
+          <div>
+            Top opportunity:{' '}
+            {top ? (
+              <button className="btn btn-xs" onClick={() => selectOpportunity(top.id)}>
+                {top.symbol} {top.strategy.name} ({top.breakdown.total.toFixed(0)}){top.stale ? ' STALE' : ''}
+              </button>
+            ) : (
+              'none yet — no fabricated Top 5'
+            )}
+          </div>
+        </div>
+        {scannerStatus?.message && <div className="dim" style={{ fontSize: 10, marginTop: 4 }} role="status">{scannerStatus.message}</div>}
+        {!scannerStatus && (
+          <div className="dim" style={{ fontSize: 10, marginTop: 4 }} role="status">
+            Scanner service status unavailable (showing hub-derived counts). Start the scanner or open Sensibull tabs.
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 8 }}>
+          <button className="btn btn-xs btn-primary" onClick={() => void start()}>
+            <Play size={11} aria-hidden="true" /> Start scanner ({configuredCount})
+          </button>
+          <button className="btn btn-xs" onClick={() => void scannerAction('Pause scanner', pauseScanner)} disabled={scannerState !== 'running'}>
+            <Pause size={11} aria-hidden="true" /> Pause
+          </button>
+          <button className="btn btn-xs" onClick={() => void scannerAction('Resume scanner', resumeScanner)} disabled={scannerState !== 'paused'}>
+            <Play size={11} aria-hidden="true" /> Resume
+          </button>
+          <button className="btn btn-xs" onClick={() => void scannerAction('Stop scanner', stopScanner)}>
+            <Square size={11} aria-hidden="true" /> Stop
+          </button>
+          <button className="btn btn-xs" onClick={regenerate}>
+            <RefreshCw size={11} aria-hidden="true" /> Regenerate opportunities
+          </button>
+          <button className="btn btn-xs" onClick={() => openSensibullPage(sensibullHomeUrl())}>
+            <ExternalLink size={11} aria-hidden="true" /> Open Sensibull
+          </button>
+          <button className="btn btn-xs" onClick={() => setShowWeights((v) => !v)} aria-expanded={showWeights}>
+            Configure weights
+          </button>
+          <button
+            className="btn btn-xs"
+            onClick={() => {
+              triggerDownload(`sensiedge-opportunities-${Date.now()}.csv`, exportOpportunitiesCsv(visible), 'text/csv');
+              setToast(`Exported ${visible.length} opportunities to CSV.`);
+            }}
+            disabled={visible.length === 0}
+          >
+            <Download size={11} aria-hidden="true" /> Export CSV
+          </button>
+          <label htmlFor="scanner-pool-size" style={{ fontSize: 10.5 }}>
+            Pool size (8–12)
+          </label>
+          <input
+            id="scanner-pool-size"
+            className="input mono"
+            type="number"
+            min={8}
+            max={12}
+            value={scannerConfig.poolSize}
+            style={{ width: 60 }}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              if (Number.isInteger(v) && v >= 8 && v <= 12) {
+                updateScannerConfig({ poolSize: v });
+                void scannerAction('Set pool size', () => setScannerPoolSize(v));
+              }
+            }}
+          />
+          <button className="btn btn-xs" onClick={() => void scannerAction('Close managed tabs', closeManagedTabs)}>
+            Close managed tabs
+          </button>
+        </div>
+        {scannerStatus && scannerStatus.symbols.length > 0 && (
+          <details style={{ marginTop: 6 }}>
+            <summary className="muted" style={{ cursor: 'pointer', fontSize: 10 }}>
+              Per-symbol scanner state ({scannerStatus.symbols.length})
+            </summary>
+            <div className="mono" style={{ fontSize: 9.5, marginTop: 4 }}>
+              {scannerStatus.symbols.map((s) => (
+                <div key={s.symbol}>
+                  {s.symbol}: {s.state}
+                  {s.updatedAt ? ` • ${timestampWithAge(s.updatedAt, nowMs)}` : ''}
+                  {s.reason ? ` • ${s.reason}` : ''}
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+      </section>
+
+      {showWeights && <WeightsEditor />}
+
+      <section className="card" aria-label="Opportunity filters">
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'end' }}>
+          <div className="field">
+            <label htmlFor="opp-query">Search</label>
+            <input id="opp-query" className="input" value={filters.query} placeholder="Symbol / strategy"
+              onChange={(e) => updateFilters({ query: e.target.value })} />
+          </div>
+          <div className="field">
+            <label htmlFor="opp-symbol">Symbol</label>
+            <select id="opp-symbol" value={filters.symbol} onChange={(e) => updateFilters({ symbol: e.target.value })}>
+              <option value="">All symbols</option>
+              {symbolsInRows.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="opp-expiry">Expiry</label>
+            <select id="opp-expiry" value={filters.expiry} onChange={(e) => updateFilters({ expiry: e.target.value })}>
+              <option value="">All expiries</option>
+              {expiriesInRows.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="opp-category">Category</label>
+            <select id="opp-category" value={filters.category} onChange={(e) => updateFilters({ category: e.target.value })}>
+              <option value="">All categories</option>
+              {['NEUTRAL', 'BULLISH', 'BEARISH', 'VOLATILITY', 'MULTI_EXPIRY'].map((c) => (
+                <option key={c} value={c}>{c}</option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="opp-risk">Risk</label>
+            <select id="opp-risk" value={filters.risk}
+              onChange={(e) => updateFilters({ risk: e.target.value as typeof filters.risk })}>
+              <option value="all">Defined + undefined (labelled)</option>
+              <option value="defined">Defined only</option>
+              <option value="undefined">Undefined only</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor="opp-min-pop">Min POP %</label>
+            <input id="opp-min-pop" className="input mono" type="number" min={0} max={100} value={filters.minPopPct}
+              onChange={(e) => updateFilters({ minPopPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)) })} />
+          </div>
+          <div className="field">
+            <label htmlFor="opp-min-score">Min balanced</label>
+            <input id="opp-min-score" className="input mono" type="number" min={0} max={100} value={filters.minBalanced}
+              onChange={(e) => updateFilters({ minBalanced: Math.max(0, Math.min(100, Number(e.target.value) || 0)) })} />
+          </div>
+          <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center', fontSize: 10.5 }}>
+            <input type="checkbox" checked={filters.freshOnly}
+              onChange={(e) => updateFilters({ freshOnly: e.target.checked })} /> Fresh only
+          </label>
+          <label style={{ display: 'inline-flex', gap: 4, alignItems: 'center', fontSize: 10.5 }}>
+            <input type="checkbox" checked={filters.winnersOnly}
+              onChange={(e) => updateFilters({ winnersOnly: e.target.checked })} /> Winners only
+          </label>
+        </div>
+        <div className="dim" style={{ fontSize: 10, marginTop: 4 }}>
+          Showing {visible.length} of {ranked.length} evaluated opportunities
+          {opportunitiesGeneratedAt ? ` • generated ${timestampWithAge(opportunitiesGeneratedAt, nowMs)}` : ''}.
+          Undefined-risk strategies are included and labelled, never silently excluded. Dashboard evaluation is bounded (≤360 candidates/symbol, top 6/symbol shown) so the full configured universe stays responsive; single-symbol Scan evaluates up to the full candidate budget.
+        </div>
+      </section>
+
+      <section className="card" style={{ padding: 4, overflowX: 'auto' }} aria-label="Opportunities">
+        {visible.length === 0 ? (
+          <div className="empty-state" style={{ fontSize: 11 }}>
+            No opportunities yet. Start the scanner (configured universe: {configuredCount} symbols)
+            with a live Sensibull session, or open Option Chain tabs so hub data arrives.
+            Nothing is fabricated — an empty table means no evaluated strategies.
+            <div style={{ display: 'flex', gap: 6, justifyContent: 'center', marginTop: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn-primary btn-xs" onClick={() => void start()}>Start scanner</button>
+              <button className="btn btn-xs" onClick={() => void ensurePages({ trigger: 'manual', manual: true, toast: true })}>
+                Open missing Sensibull pages
+              </button>
+            </div>
+          </div>
+        ) : (
+          <table className="table mono" style={{ fontSize: 10 }}>
+            <thead>
+              <tr>
+                <th>Rank</th>
+                {sortHeader('Symbol', 'symbol')}
+                <th>Strategy</th>
+                <th>Expiry</th>
+                {sortHeader('POP', 'pop')}
+                {sortHeader('R:R', 'rewardRisk')}
+                {sortHeader('EV', 'expectedValue')}
+                {sortHeader('ROI', 'roi')}
+                {sortHeader('Balanced', 'balanced')}
+                {sortHeader('Max Profit', 'maxProfit')}
+                {sortHeader('Max Loss', 'maxLoss')}
+                <th>Regime</th>
+                {sortHeader('Liquidity', 'liquidity')}
+                <th>Data Confidence</th>
+                {sortHeader('Updated', 'updated')}
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((row, i) => {
+                const a = row.strategy.analytics;
+                const roi = a.roiPct ?? a.romPct;
+                const isSaved = saved.some((s) => s.id.startsWith(`${row.id}@`));
+                return (
+                  <tr key={row.id} aria-selected={selectedId === row.id}>
+                    <td>{i + 1}</td>
+                    <td><strong>{row.symbol}</strong></td>
+                    <td>
+                      <button className="btn btn-xs" onClick={() => selectOpportunity(row.id)}
+                        aria-label={`View detail for ${row.symbol} ${row.strategy.name}`}>
+                        {row.strategy.name}
+                      </button>
+                      {row.winnerCategories.map((w) => (
+                        <span key={w} className="tag bull" style={{ marginLeft: 3, fontSize: 8 }}>{w}</span>
+                      ))}
+                      {row.stale && <span className="tag warn" style={{ marginLeft: 3, fontSize: 8 }}>STALE</span>}
+                      {a.isUnlimitedLoss && (
+                        <span className="tag bear" style={{ marginLeft: 3, fontSize: 8 }}>UNDEFINED RISK</span>
+                      )}
+                    </td>
+                    <td>{row.expiry}</td>
+                    <td>{a.popPct.toFixed(0)}%</td>
+                    <td>{rewardRiskLabel(row)}</td>
+                    <td className={a.expectedValue >= 0 ? 'pos' : 'neg'}>{fmtInr(a.expectedValue, true)}</td>
+                    <td title={a.roiDenominatorLabel ?? 'margin estimate (ROM)'}>
+                      {roi === null || roi === undefined ? '—' : `${roi.toFixed(1)}%`}
+                    </td>
+                    <td><strong>{row.breakdown.total.toFixed(0)}</strong></td>
+                    <td className="pos">{a.isUnlimitedProfit ? 'Unlimited' : fmtInr(a.maxProfit)}</td>
+                    <td className="neg">{a.isUnlimitedLoss ? 'Undefined' : fmtInr(a.maxLoss)}</td>
+                    <td>{row.regimeLabel}</td>
+                    <td>{row.factors.liquidity === null ? '—' : row.factors.liquidity.toFixed(0)}</td>
+                    <td>{a.dataQuality === undefined || a.dataQuality === null ? (row.stale ? 'stale' : 'fresh') : String(a.dataQuality)}</td>
+                    <td title={row.dataUpdatedAt ? formatIst(row.dataUpdatedAt) : 'unavailable'}>
+                      {timestampWithAge(row.dataUpdatedAt, nowMs)}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>
+                        <button className="btn btn-xs" aria-label={`Detail ${row.symbol} ${row.strategy.name}`}
+                          onClick={() => selectOpportunity(row.id)}>Detail</button>
+                        <button className="btn btn-xs" aria-label={`Open Sensibull option chain for ${row.symbol}`}
+                          onClick={() => openSensibullPage(sensibullChainUrl(row.symbol))}>Chain</button>
+                        <button className="btn btn-xs" aria-label={`Open Sensibull live chart for ${row.symbol}`}
+                          onClick={() => openSensibullPage(sensibullChartUrl(row.symbol))}>Chart</button>
+                        <button className="btn btn-xs" aria-label={`Refresh ${row.symbol}`}
+                          onClick={() => void scannerAction(`Refresh ${row.symbol}`, () => refreshSymbol(row.symbol))}>
+                          Refresh
+                        </button>
+                        <button className="btn btn-xs" aria-label={`Save ${row.symbol} ${row.strategy.name}`}
+                          onClick={() => {
+                            saveOpportunity(snapshotOpportunity(row));
+                            setToast(`Saved ${row.symbol} ${row.strategy.name} snapshot.`);
+                          }}>
+                          <Bookmark size={10} aria-hidden="true" /> {isSaved ? 'Saved' : 'Save'}
+                        </button>
+                        <button className="btn btn-xs" aria-label={`Compare ${row.symbol} ${row.strategy.name}`}
+                          onClick={() => {
+                            const snap = snapshotOpportunity(row);
+                            saveOpportunity(snap);
+                            toggleCompare(snap.id);
+                            setToast('Added snapshot to compare (max 4). Open Compare to view.');
+                          }}>
+                          Compare
+                        </button>
+                        <button className="btn btn-xs" aria-label={`Export ${row.symbol} ${row.strategy.name} JSON`}
+                          onClick={() => {
+                            const snap = snapshotOpportunity(row);
+                            triggerDownload(
+                              `${row.symbol}-${row.strategy.family}.json`,
+                              serializeSavedOpportunityJson(snap),
+                              'application/json',
+                            );
+                          }}>
+                          Export
+                        </button>
+                        <button className="btn btn-xs" aria-label={`Open ${row.symbol} ${row.strategy.name} in Sensibull Builder`}
+                          onClick={() => void handleBuilder(row)}>
+                          <Wrench size={10} aria-hidden="true" /> Builder
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      {selected && (
+        <OpportunityDetail
+          row={selected}
+          nowMs={nowMs}
+          compareSelected={compareIds.length}
+          onClose={() => selectOpportunity(null)}
+          onBuilder={() => void handleBuilder(selected)}
+          onSave={() => {
+            saveOpportunity(snapshotOpportunity(selected));
+            setToast(`Saved ${selected.symbol} ${selected.strategy.name} snapshot.`);
+          }}
+          onCompare={() => {
+            const snap = snapshotOpportunity(selected);
+            saveOpportunity(snap);
+            toggleCompare(snap.id);
+            setActiveTab('compare');
+          }}
+          onOpenSymbol={() => {
+            setActiveUnderlying(selected.symbol);
+            setActiveTab('scan');
+          }}
+          onEditInBuilder={() => loadStrategyIntoBuilder(selected.strategy.name, selected.strategy.legs)}
+        />
+      )}
+      <div className="dim" style={{ fontSize: 10 }}>
+        Decision-support only — no orders are placed. Max loss is display-only;
+        undefined risk is labelled, not excluded. Every recommendation is
+        timestamped; verify live prices before any manual action.
+      </div>
+    </div>
+  );
+}
+
+function OpportunityDetail({
+  row,
+  nowMs,
+  compareSelected,
+  onClose,
+  onBuilder,
+  onSave,
+  onCompare,
+  onOpenSymbol,
+  onEditInBuilder,
+}: {
+  row: OpportunityRow;
+  nowMs: number;
+  compareSelected: number;
+  onClose: () => void;
+  onBuilder: () => void;
+  onSave: () => void;
+  onCompare: () => void;
+  onOpenSymbol: () => void;
+  onEditInBuilder: () => void;
+}) {
+  const setToast = useAppStore((s) => s.setToast);
+  const a = row.strategy.analytics;
+  const roi = a.roiPct ?? a.romPct;
+  return (
+    <section className="card" aria-label={`Detail ${row.symbol} ${row.strategy.name}`}>
+      <div className="card-title">
+        <span>
+          {row.symbol} — {row.strategy.name} ({row.expiry})
+          {row.winnerCategories.map((w) => (
+            <span key={w} className="tag bull" style={{ marginLeft: 4, fontSize: 8 }}>{w}</span>
+          ))}
+          {row.stale && <span className="tag warn" style={{ marginLeft: 4, fontSize: 8 }}>STALE</span>}
+          {a.isUnlimitedLoss && <span className="tag bear" style={{ marginLeft: 4, fontSize: 8 }}>UNDEFINED RISK</span>}
+        </span>
+        <button className="btn btn-xs" onClick={onClose} aria-label="Close detail">Close</button>
+      </div>
+      <div className="grid-3 mono" style={{ fontSize: 10.5, gap: 6 }}>
+        <div>POP ({a.popModelLabel ?? a.popModel}): <strong>{a.popPct.toFixed(1)}%</strong>
+          {a.popConfidence !== undefined && a.popConfidence !== null ? ` • confidence ${a.popConfidence}` : ''}</div>
+        <div>R:R: <strong>{rewardRiskLabel(row)}</strong></div>
+        <div>EV: <strong>{fmtInr(a.expectedValue, true)}</strong></div>
+        <div>ROI: <strong>{roi === null || roi === undefined ? 'unavailable' : `${roi.toFixed(1)}%`}</strong>
+          {' '}({a.roiDenominatorLabel ?? 'margin estimate (ROM)'})</div>
+        <div>Balanced: <strong>{row.breakdown.total.toFixed(1)}</strong></div>
+        <div>Max profit: <span className="pos">{a.isUnlimitedProfit ? 'Unlimited' : fmtInr(a.maxProfit)}</span>
+          {' / '}Max loss: <span className="neg">{a.isUnlimitedLoss ? 'Undefined (unlimited)' : fmtInr(a.maxLoss)}</span> (display only)</div>
+        <div>Regime: {row.regimeLabel}</div>
+        <div>Liquidity: {row.factors.liquidity === null ? 'unavailable' : row.factors.liquidity.toFixed(0)}
+          {a.quoteQuality !== undefined && a.quoteQuality !== null ? ` • quote quality ${a.quoteQuality}` : ''}
+          {a.ivSource ? ` • IV source ${a.ivSource}` : ''}</div>
+        <div>Data quality: {a.dataQuality === undefined || a.dataQuality === null ? 'unavailable' : String(a.dataQuality)}</div>
+        <div>Generated: {timestampWithAge(row.generatedAt, nowMs)}</div>
+        <div>Data updated: {timestampWithAge(row.dataUpdatedAt, nowMs)}</div>
+        <div>Net premium: {fmtInr(a.netPremium, true)} • Margin ({a.margin.source}): {fmtInr(a.margin.estimated)}</div>
+      </div>
+
+      <div style={{ marginTop: 8 }}>
+        <div style={{ fontWeight: 700, fontSize: 11 }}>Score breakdown</div>
+        <table className="table mono" style={{ fontSize: 10 }}>
+          <thead><tr><th>Factor</th><th>Score</th><th>Weight used</th></tr></thead>
+          <tbody>
+            {WEIGHT_KEYS.map((k) => (
+              <tr key={k}>
+                <td>{WEIGHT_LABELS[k]}</td>
+                <td>{row.factors[k] === null ? 'unavailable' : row.factors[k]!.toFixed(0)}</td>
+                <td>{row.breakdown.weightsUsed ? `${row.breakdown.weightsUsed[k].toFixed(1)}%` : '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {row.breakdown.notes.map((n) => (
+          <div key={n} className="dim" style={{ fontSize: 10 }}>{n}</div>
+        ))}
+      </div>
+
+      <div style={{ marginTop: 8 }}>
+        <div style={{ fontWeight: 700, fontSize: 11 }}>Legs (1 lot)</div>
+        <table className="table mono" style={{ fontSize: 10 }}>
+          <thead><tr><th>Side</th><th>Expiry</th><th>Strike</th><th>Lots</th><th>Entry</th><th>LTP</th><th>IV%</th></tr></thead>
+          <tbody>
+            {row.strategy.legs.map((l) => (
+              <tr key={l.id}>
+                <td><span className={`tag ${l.action === 'BUY' ? 'bull' : 'bear'}`}>{l.action}</span></td>
+                <td>{l.expiry}</td>
+                <td>{l.strike}{l.optionType}</td>
+                <td>{l.lots}x</td>
+                <td>₹{l.entryPrice.toFixed(2)}</td>
+                <td>₹{l.currentLtp.toFixed(2)}</td>
+                <td>{(l.iv * 100).toFixed(1)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {(a.popAssumptions?.length || a.popLimitations?.length) ? (
+        <div style={{ marginTop: 8, fontSize: 10.5 }}>
+          {a.popAssumptions?.length ? <div><strong>POP assumptions:</strong> {a.popAssumptions.join('; ')}</div> : null}
+          {a.popLimitations?.length ? <div><strong>POP limitations:</strong> {a.popLimitations.join('; ')}</div> : null}
+        </div>
+      ) : (
+        <div className="dim" style={{ fontSize: 10, marginTop: 8 }}>
+          POP model assumptions/limitations unavailable from the engine for this row — treat POP as a
+          risk-neutral model estimate, not a realised win rate.
+        </div>
+      )}
+      {row.strategy.rationale && <div style={{ fontSize: 10.5, marginTop: 6 }}>{row.strategy.rationale}</div>}
+
+      <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 8 }}>
+        <button className="btn btn-xs btn-primary" onClick={onBuilder}>
+          <Wrench size={10} aria-hidden="true" /> Open in Sensibull Builder (manual)
+        </button>
+        <button className="btn btn-xs" onClick={onSave}>Save snapshot</button>
+        <button className="btn btn-xs" onClick={onCompare}>Compare ({compareSelected}/4)</button>
+        <button className="btn btn-xs" onClick={onOpenSymbol}>Open symbol scan</button>
+        <button className="btn btn-xs" onClick={onEditInBuilder}>Edit legs</button>
+        <button
+          className="btn btn-xs"
+          onClick={async () => {
+            const res = await copyStrategySummary(
+              row.strategy.name, row.symbol, row.strategy.legs, a, row.strategy.rationale,
+              {
+                generatedAt: row.generatedAt,
+                dataUpdatedAt: row.dataUpdatedAt,
+                balancedScore: row.breakdown.total,
+                weights: row.breakdown.weightsUsed,
+                regimeLabel: row.regimeLabel,
+              },
+            );
+            setToast(res.message);
+          }}
+        >
+          Copy summary (explicit)
+        </button>
+      </div>
+    </section>
+  );
+}

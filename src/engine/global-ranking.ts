@@ -8,42 +8,45 @@ import type {
 } from '../types/strategy';
 import { assessFreshness } from './freshness';
 import { generateRankedStrategies } from './generator';
-import { scoreUnderlyingOpportunity } from './opportunity-ranker';
+import { rankOpportunities, selectWinnerCategories, type WinnerSelection } from './balanced-ranking';
 import type { EventRiskFlag } from './watchlist';
+import { getActiveEventFlags } from './watchlist';
 
 /**
- * Global Top Strategy ranking across ALL scanned indices + stocks
- * (scope addition). Normalised in capital terms; NO-TRADE gate
- * (opportunity <55 or stale) means no top pick from that symbol.
+ * Cross-symbol ranking: one balanced composite over every evaluated
+ * candidate from every symbol. No capital budget, defined-risk filter
+ * or opportunity-score gate. Undefined risk is labelled and ranked;
+ * stale candidates are returned separately, labelled, and excluded
+ * from winner categories. Event flags are labels, not exclusions.
  */
 
 export interface GlobalTopPick {
   symbol: string;
+  underlying: string;
+  expiry: string;
   isIndex: boolean;
   strategy: RankedStrategy;
-  opportunityScore: number;
-  archetype: string;
-  /** Normalised 0-100 composite (see formula in code; labelled heuristic). */
   normScore: number;
   popPct: number;
-  evMarginPct: number;
-  maxLossPctCapital: number | null;
-  maxProfitPctCapital: number | null;
-  maxProfitPctMargin: number | null;
+  expectedValue: number;
+  roiPct: number | null;
+  roiDenominatorLabel: string;
   margin: number;
   executionLabel: string;
   chainAgeSec: number | null;
+  winnerCategories: string[];
+  stale: boolean;
+  labels: string[];
 }
 
 export interface GlobalRankingResult {
   top: GlobalTopPick[];
+  staleCandidates: GlobalTopPick[];
+  winners: WinnerSelection[];
   skipped: Array<{ symbol: string; reason: string }>;
   scannedSymbols: number;
+  evaluatedCandidates: number;
   note: string;
-}
-
-function clamp(v: number, lo = 0, hi = 100): number {
-  return Math.max(lo, Math.min(hi, v));
 }
 
 export function rankGlobalTopStrategies(args: {
@@ -52,109 +55,102 @@ export function rankGlobalTopStrategies(args: {
   pricing: PricingConfig;
   charges: ChargesConfig;
   margin: MarginConfig;
-  capital: number;
-  maxLossPctCapital?: number;
   eventFlags?: EventRiskFlag[];
   topN?: number;
   nowMs?: number;
+  historicalAccuracyByFamily?: Record<string, number | null>;
+  /** Legacy argument accepted and ignored: capital never gates ranking. */
+  capital?: number;
+  maxLossPctCapital?: number;
 }): GlobalRankingResult {
   const nowMs = args.nowMs ?? Date.now();
-  const maxLossPct = args.maxLossPctCapital ?? 3;
-  const maxLossBudget = (args.capital * maxLossPct) / 100;
-  const picks: GlobalTopPick[] = [];
   const skipped: Array<{ symbol: string; reason: string }> = [];
+  const all: RankedStrategy[] = [];
+  const ageBySymbol = new Map<string, number | null>();
+  const indexBySymbol = new Map<string, boolean>();
 
   for (const market of Object.values(args.underlyings)) {
     const symbol = market.underlying;
+    indexBySymbol.set(symbol, market.isIndex);
     if (Object.keys(market.chains).length === 0) {
       skipped.push({ symbol, reason: 'no chain captured yet' });
       continue;
     }
     const gate = assessFreshness(market, nowMs, args.baseFilters.freshnessMaxAgeSec ?? 30);
-    if (!gate.ok) {
-      skipped.push({ symbol, reason: `stale/mismatch: ${gate.reasons[0]}` });
+    ageBySymbol.set(symbol, gate.chainAgeSec);
+    const identityReasons = gate.reasons.filter((r) => /mismatch|fusion|belongs to/i.test(r));
+    if (identityReasons.length > 0) {
+      skipped.push({ symbol, reason: `invalid data: ${identityReasons[0]}` });
       continue;
     }
-    const opp = scoreUnderlyingOpportunity(market, args.pricing, args.eventFlags ?? [], nowMs);
-    if (!opp) {
-      skipped.push({ symbol, reason: 'no opportunity score (missing spot/chain)' });
-      continue;
-    }
-    if (opp.score < 55) {
-      skipped.push({ symbol, reason: `NO-TRADE: opportunity ${opp.score}/100 < 55` });
-      continue;
-    }
-    // Lot size must come from captured contracts; unknown (<=1 for a stock)
-    // would corrupt margin/max-loss, so skip and label instead of guessing.
-    const chain = market.chains[opp.expiry];
+    // Lot size must come from captured contracts; unknown lot size would
+    // corrupt every INR metric, so skip and label instead of guessing.
+    const exp = gate.expiry ?? Object.keys(market.chains).sort()[0];
+    const chain = exp ? market.chains[exp] : undefined;
     const sampleLot = chain
       ? [...Object.values(chain.calls), ...Object.values(chain.puts)][0]?.lotSize
       : undefined;
-    if (!market.isIndex && (!sampleLot || sampleLot <= 1)) {
+    if (!sampleLot || sampleLot <= 0 || (!market.isIndex && sampleLot <= 1)) {
       skipped.push({ symbol, reason: 'lot size unknown from capture (not guessed)' });
       continue;
     }
     const gen = generateRankedStrategies({
       market,
-      filters: {
-        ...args.baseFilters,
-        mode: 'auto',
-        maxResults: 8,
-        maxLossCap: args.baseFilters.maxLossCap ?? maxLossBudget,
-      },
+      filters: { ...args.baseFilters, mode: 'auto', maxResults: 80 },
       pricing: args.pricing,
       charges: args.charges,
       margin: args.margin,
       nowMs,
+      historicalAccuracyByFamily: args.historicalAccuracyByFamily,
     });
-    const defined = gen.strategies.filter(
-      (s) => !s.analytics.isUnlimitedLoss && s.analytics.maxLoss !== null,
+    const eventLabels = getActiveEventFlags(symbol, args.eventFlags ?? [], nowMs, 5).map(
+      (f) => `Event within 5d: ${f.label} (${f.dateIso}, ${f.severity}) — label only, no family excluded`,
     );
-    if (defined.length === 0) {
-      skipped.push({ symbol, reason: 'no defined-risk strategy within caps' });
-      continue;
+    for (const s of gen.strategies) {
+      all.push({ ...s, labels: [...(s.labels ?? []), ...eventLabels] });
     }
-    const best = defined[0];
-    const a = best.analytics;
-    const evMarginPct = a.margin.estimated > 0 ? (a.expectedValue / a.margin.estimated) * 100 : 0;
-    const execScore =
-      a.execution?.avgSpreadPct === null || a.execution?.avgSpreadPct === undefined
-        ? 45
-        : clamp(100 - a.execution.avgSpreadPct * 6);
-    const maxLossPctCapital = a.maxLoss === null ? null : (a.maxLoss / args.capital) * 100;
-    const normScore = clamp(
-      0.38 * best.score.total +
-        0.24 * clamp(50 + evMarginPct * 4) +
-        0.2 * a.popPct +
-        0.18 * execScore -
-        Math.max(0, (maxLossPctCapital ?? 0) - maxLossPct) * 4,
-    );
-    picks.push({
-      symbol,
-      isIndex: market.isIndex,
-      strategy: best,
-      opportunityScore: opp.score,
-      archetype: opp.archetype,
-      normScore: Math.round(normScore * 10) / 10,
-      popPct: a.popPct,
-      evMarginPct: Math.round(evMarginPct * 10) / 10,
-      maxLossPctCapital,
-      maxProfitPctCapital: a.maxProfit === null ? null : (a.maxProfit / args.capital) * 100,
-      maxProfitPctMargin: a.romPct,
-      margin: a.margin.estimated,
-      executionLabel: a.execution?.label ?? 'LTP-priced',
-      chainAgeSec: gate.chainAgeSec,
-    });
+    if (gen.strategies.length === 0) {
+      skipped.push({ symbol, reason: gen.notes[0] ?? 'no candidates evaluated' });
+    }
   }
 
-  picks.sort((x, y) => y.normScore - x.normScore);
-  const top = picks.slice(0, args.topN ?? 5);
+  const ranked = rankOpportunities(all, args.baseFilters.weights, {
+    historicalAccuracyByFamily: args.historicalAccuracyByFamily,
+  });
+  const winners = selectWinnerCategories(ranked);
+  const toPick = (strategy: RankedStrategy): GlobalTopPick => ({
+    symbol: strategy.underlying,
+    underlying: strategy.underlying,
+    expiry: strategy.expiry,
+    isIndex: indexBySymbol.get(strategy.underlying) ?? false,
+    strategy,
+    normScore: strategy.score.total,
+    popPct: strategy.analytics.popPct,
+    expectedValue: strategy.analytics.expectedValue,
+    roiPct: strategy.analytics.roiPct,
+    roiDenominatorLabel: strategy.analytics.roiDenominatorLabel,
+    margin: strategy.analytics.margin.estimated,
+    executionLabel: strategy.analytics.execution?.label ?? 'LTP-priced',
+    chainAgeSec: ageBySymbol.get(strategy.underlying) ?? null,
+    winnerCategories: strategy.winnerCategories ?? [],
+    stale: Boolean(strategy.stale),
+    labels: strategy.labels ?? [],
+  });
+
+  const fresh = ranked.filter((s) => !s.stale);
+  const stale = ranked.filter((s) => s.stale);
+  const top = fresh.slice(0, args.topN ?? 5).map(toPick);
   return {
     top,
+    staleCandidates: stale.slice(0, args.topN ?? 5).map(toPick),
+    winners,
     skipped,
     scannedSymbols: Object.keys(args.underlyings).length,
+    evaluatedCandidates: ranked.length,
     note: top.length
-      ? `Top ${top.length} across ${picks.length} eligible symbol(s), normalised by EV/margin, POP, spread quality and max loss % of ₹${args.capital.toLocaleString('en-IN')} capital. Heuristic ranking — POP is risk-neutral, verify bid/ask.`
-      : 'NO-TRADE: no symbol passed freshness + opportunity ≥55 + defined-risk caps. No top pick is shown rather than forcing one.',
+      ? `Top ${top.length} of ${ranked.length} evaluated candidates across symbols by the balanced score (POP/R:R/EV/ROI/market-fit/liquidity/history). Undefined risk labelled, not excluded; stale candidates listed separately and excluded from winners.`
+      : stale.length
+        ? 'Only stale candidates are available; they are listed labelled and excluded from winner categories rather than hidden.'
+        : 'No candidates evaluated yet. Open Sensibull Option Chain or run the scanner.',
   };
 }

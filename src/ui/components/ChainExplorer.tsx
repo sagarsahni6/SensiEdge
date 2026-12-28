@@ -181,8 +181,8 @@ export function ChainExplorer() {
                     {ce ? (
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                         <span>{ce.ltp.toFixed(1)}</span>
-                        <button className="btn btn-xs" style={{ padding: '0 3px', fontSize: 9, color: 'var(--bull)' }} onClick={() => addLeg(ce, 'CE', 'BUY')}>B</button>
-                        <button className="btn btn-xs" style={{ padding: '0 3px', fontSize: 9, color: 'var(--bear)' }} onClick={() => addLeg(ce, 'CE', 'SELL')}>S</button>
+                        <button className="btn btn-xs" style={{ padding: '0 3px', fontSize: 9, color: 'var(--bull)' }} aria-label={`Add buy call ${ce.strike} to builder`} onClick={() => addLeg(ce, 'CE', 'BUY')}>B</button>
+                        <button className="btn btn-xs" style={{ padding: '0 3px', fontSize: 9, color: 'var(--bear)' }} aria-label={`Add sell call ${ce.strike} to builder`} onClick={() => addLeg(ce, 'CE', 'SELL')}>S</button>
                       </div>
                     ) : '—'}
                   </td>
@@ -198,8 +198,8 @@ export function ChainExplorer() {
                   <td style={{ whiteSpace: 'nowrap' }}>
                     {pe ? (
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                        <button className="btn btn-xs" style={{ padding: '0 3px', fontSize: 9, color: 'var(--bull)' }} onClick={() => addLeg(pe, 'PE', 'BUY')}>B</button>
-                        <button className="btn btn-xs" style={{ padding: '0 3px', fontSize: 9, color: 'var(--bear)' }} onClick={() => addLeg(pe, 'PE', 'SELL')}>S</button>
+                        <button className="btn btn-xs" style={{ padding: '0 3px', fontSize: 9, color: 'var(--bull)' }} aria-label={`Add buy put ${pe.strike} to builder`} onClick={() => addLeg(pe, 'PE', 'BUY')}>B</button>
+                        <button className="btn btn-xs" style={{ padding: '0 3px', fontSize: 9, color: 'var(--bear)' }} aria-label={`Add sell put ${pe.strike} to builder`} onClick={() => addLeg(pe, 'PE', 'SELL')}>S</button>
                         <span>{pe.ltp.toFixed(1)}</span>
                       </div>
                     ) : '—'}

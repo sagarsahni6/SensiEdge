@@ -1,6 +1,7 @@
 import { RefreshCw, ArrowRight, Pin } from 'lucide-react';
 import { getActiveMarket, useAppStore } from '../../store/useAppStore';
 import { fmtInr } from '../utils/format';
+import { deriveFactors, timestampWithAge, type EnrichedStrategy } from '../utils/opportunities';
 
 export function StrategyList() {
   const hub = useAppStore((s) => s.hub);
@@ -39,7 +40,10 @@ export function StrategyList() {
               {ticksSinceScan} ticks since scan
             </span>
           )}
+          <label htmlFor="strategy-auto-refresh" className="dim" style={{ fontSize: 10 }}>Auto-refresh</label>
           <select
+            id="strategy-auto-refresh"
+            aria-label="Auto-refresh interval"
             value={settings.autoRefreshSec}
             onChange={(e) => updateSettings({ autoRefreshSec: Number(e.target.value) as 0 | 15 | 30 })}
             style={{ fontSize: 10, padding: '2px 4px' }}
@@ -72,14 +76,14 @@ export function StrategyList() {
           const a = s.analytics;
           const scoreCls = s.score.total >= 70 ? '' : s.score.total >= 55 ? 'mid' : 'low';
           return (
-            <div
-              key={s.id}
-              className={`strategy-card ${isSel ? 'selected' : ''}`}
-              onClick={() => selectStrategy(s.id, true)}
-            >
+            <div key={s.id} className={`strategy-card ${isSel ? 'selected' : ''}`}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 700, fontSize: 12.5 }}>{s.name}</div>
+                  <button type="button" className="btn btn-xs" style={{ fontWeight: 700, fontSize: 12.5 }}
+                    aria-label={`View ${s.name} detail`} onClick={() => selectStrategy(s.id, true)}>
+                    {s.name}
+                  </button>
+                  <div className="dim" style={{ fontSize: 9.5 }}>generated {timestampWithAge(s.generatedAt)}</div>
                   <div style={{ display: 'flex', gap: 4, marginTop: 3, flexWrap: 'wrap' }}>
                     <span className={`tag ${s.category === 'BULLISH' ? 'bull' : s.category === 'BEARISH' ? 'bear' : 'warn'}`}>
                       {s.category}
@@ -103,7 +107,7 @@ export function StrategyList() {
                   >
                     <Pin size={11} aria-hidden="true" />
                   </button>
-                  <div className={`score-badge mono ${scoreCls}`} title={`POP:${s.score.pop} ROM/EV:${s.score.romEv} OI:${s.score.oiSafety} Grk:${s.score.greeksQuality} Liq:${s.score.liquidityCost}`}>
+                  <div className={`score-badge mono ${scoreCls}`} title={(() => { const f = deriveFactors(s as EnrichedStrategy); const fmt = (v: number | null) => (v === null ? 'unavailable' : v.toFixed(0)); return `Balanced factors — POP ${fmt(f.pop)}, R:R ${fmt(f.rewardRisk)}, EV ${fmt(f.expectedValue)}, ROI ${fmt(f.roi)}, Regime ${fmt(f.regimeFit)}, Liquidity ${fmt(f.liquidity)}, History ${fmt(f.historicalAccuracy)}`; })()}>
                     {s.score.total.toFixed(0)}
                   </div>
                 </div>
@@ -113,9 +117,9 @@ export function StrategyList() {
                 <div>
                   <div className="dim">Max P / L</div>
                   <div>
-                    <span className="pos">{a.isUnlimitedProfit ? '∞' : fmtInr(a.maxProfit)}</span>
+                    <span className="pos">{a.isUnlimitedProfit ? 'Unlimited' : fmtInr(a.maxProfit)}</span>
                     {' / '}
-                    <span className="neg">{a.isUnlimitedLoss ? '∞' : fmtInr(a.maxLoss)}</span>
+                    <span className="neg">{a.isUnlimitedLoss ? 'Undefined' : fmtInr(a.maxLoss)}</span>
                   </div>
                 </div>
                 <div>
@@ -123,15 +127,15 @@ export function StrategyList() {
                   <div>
                     <strong>{a.popPct.toFixed(1)}%</strong>
                     {' / '}
-                    {a.riskReward !== null ? a.riskReward.toFixed(2) : '∞'}
+                    {a.riskReward !== null ? a.riskReward.toFixed(2) : a.isUnlimitedLoss ? 'Undefined' : '—'}
                   </div>
                 </div>
                 <div>
-                  <div className="dim">Margin / ROM</div>
+                  <div className="dim">Margin / ROI</div>
                   <div>
                     {fmtInr(a.margin.estimated)}
                     {' / '}
-                    <span className="pos">{a.romPct !== null ? `${a.romPct.toFixed(1)}%` : '∞'}</span>
+                    <span className="pos">{a.romPct !== null ? `${a.romPct.toFixed(1)}%` : '—'}</span>
                   </div>
                 </div>
               </div>
@@ -147,7 +151,7 @@ export function StrategyList() {
                     loadStrategyIntoBuilder(s.name, s.legs);
                   }}
                 >
-                  Edit <ArrowRight size={10} />
+                  Edit <ArrowRight size={10} aria-hidden="true" />
                 </button>
               </div>
             </div>

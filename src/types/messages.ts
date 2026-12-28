@@ -12,11 +12,13 @@ import type {
   SensibullPageKind,
   SnapshotDeltaWindow,
 } from './market';
-import type { BuilderCapturedLeg } from './market';
 import type { BlastSignalLogRow } from '../engine/gamma-blast';
 import type { JournalEntry, JournalOutcome } from '../engine/journal';
 import type { OverlayAction } from '../engine/overlay-gate';
 import type { AutoOpenStatus, AutoOpenTrigger } from '../engine/auto-open';
+import type { ScannerStatus } from '../engine/scanner-controller';
+
+export type { ScannerStatus };
 
 export type TapMessageKind =
   | 'live_derivative_prices'
@@ -29,7 +31,6 @@ export type TapMessageKind =
   | 'calculate_margin_v3'
   | 'calculate_margin_v4'
   | 'calculate_margin_v5'
-  | 'user_positions_v2'
   | 'blocked_strikes'
   | 'ws_message'
   | 'ws_quote_batch'
@@ -72,7 +73,6 @@ export interface BridgeIngestEvent {
   oiProfile?: OiProfilePoint[];
   oiActiveTab?: string;
   builderState?: BuilderCapturedState;
-  positions?: BuilderCapturedLeg[];
   fiiDii?: FiiDiiSummary;
   blockedStrikes?: string[];
   brokerId?: string;
@@ -112,7 +112,6 @@ export type RuntimeRequest =
       trigger: AutoOpenTrigger;
       manual?: boolean;
       manualScope?: 'configured' | 'core-suite';
-      includePositions?: boolean;
       waitForLiveMs?: number;
       keepSeparate?: boolean;
       waitForMetrics?: boolean;
@@ -121,6 +120,14 @@ export type RuntimeRequest =
   | { type: 'LOG_JOURNAL'; entries: JournalEntry[] }
   | { type: 'GET_JOURNAL'; limit?: number }
   | { type: 'CLOSE_JOURNAL'; id: number; realisedPnl: number; outcome: Exclude<JournalOutcome, 'OPEN'>; exitSpot?: number }
+  | { type: 'GET_SCANNER_STATUS' }
+  | { type: 'START_SCANNER'; symbols: string[]; poolSize?: number; intervalSec?: number }
+  | { type: 'PAUSE_SCANNER' }
+  | { type: 'RESUME_SCANNER' }
+  | { type: 'STOP_SCANNER' }
+  | { type: 'REFRESH_SYMBOL'; symbol: string }
+  | { type: 'SET_SCANNER_POOL_SIZE'; poolSize: number }
+  | { type: 'CLOSE_MANAGED_TABS' }
   | { type: 'OPEN_DASHBOARD' }
   | { type: 'OVERLAY_STATUS' }
   | { type: 'OVERLAY_ACTION'; action: OverlayAction };
@@ -129,8 +136,8 @@ export type RuntimeResponse =
   | { ok: true; state?: HubStateSnapshot }
   | { ok: true; snapshots?: IntradaySnapshotRow[]; deltas?: SnapshotDeltaWindow[] }
   | { ok: true; blastRows?: BlastSignalLogRow[]; evaluatedCount?: number; hits?: number; hitRatePct?: number | null }
-  | { ok: true; fetched?: boolean; url?: string; message?: string; margin?: ExactMarginResult; blockedStrikes?: string[]; journalEntries?: JournalEntry[]; saved?: number; overlay?: Record<string, unknown>; autoOpen?: AutoOpenStatus }
-  | { ok: false; error: string; fallbackUrl?: string };
+  | { ok: true; fetched?: boolean; url?: string; message?: string; margin?: ExactMarginResult; blockedStrikes?: string[]; journalEntries?: JournalEntry[]; saved?: number; overlay?: Record<string, unknown>; autoOpen?: AutoOpenStatus; scanner?: ScannerStatus }
+  | { ok: false; error: string; fallbackUrl?: string; scanner?: ScannerStatus };
 
 export interface PortBroadcastMessage {
   type: 'STATE_UPDATE';

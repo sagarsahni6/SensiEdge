@@ -1,164 +1,181 @@
 import type { OptionContract, UnderlyingMarketState } from '../types/market';
-import type {
-  ChargesConfig,
-  GeneratorFilters,
-  MarginConfig,
-  MarketBiasReport,
-  PricingConfig,
-  RankedStrategy,
-  ScoreBreakdown,
-  StrategyFamilyId,
+import {
+  DEFAULT_SCORE_WEIGHTS,
+  type ChargesConfig,
+  type GeneratorFilters,
+  type MarginConfig,
+  type MarketBiasReport,
+  type PricingConfig,
+  type RankedStrategy,
+  type StrategyFamilyId,
 } from '../types/strategy';
 import { analyzeMarketBias } from './bias';
 import { analyzeStrategy } from './payoff';
-import { enumerateCandidates } from './templates';
+import { enumerateCandidates, STRATEGY_FAMILIES, type CandidateBlueprint } from './templates';
 import { buildExpiryVolSmile, type ExpiryVolSmile } from './vol-surface';
 import { assessFreshness, type FreshnessAssessment } from './freshness';
 import { spreadPct as contractSpreadPct } from './executable-pricing';
+import { rankOpportunities, selectWinnerCategories, type WinnerSelection } from './balanced-ranking';
+import { classifyMarketRegime, type MarketRegimeReport } from './market-intelligence';
 
 export interface GenerationRequest {
-  /** Journal-proven negative-expectancy family score penalties (n>=30 only). */
-  familyScorePenalty?: Record<string, number>;
   market: UnderlyingMarketState;
   filters: GeneratorFilters;
   pricing: PricingConfig;
   charges: ChargesConfig;
   margin: MarginConfig;
   nowMs?: number;
+  historicalAccuracyByFamily?: Record<string, number | null>;
+  candidateBudget?: number;
 }
 
 export interface GenerationResult {
   gate?: FreshnessAssessment;
   bias: MarketBiasReport;
+  regime?: MarketRegimeReport;
   strategies: RankedStrategy[];
   evaluatedCount: number;
+  enumeratedCount: number;
+  prunedCount: number;
+  dedupedCount: number;
+  invalidCount: number;
+  budget: number;
   filteredOutCount: number;
+  explicitFiltersApplied: string[];
+  stale: boolean;
+  staleReason?: string;
+  winnerCategories: WinnerSelection[];
+  notes: string[];
   generatedAt: number;
 }
 
-function clamp(v: number, lo = 0, hi = 100): number {
-  return Math.max(lo, Math.min(hi, v));
+/**
+ * Engine defaults: every family selected, 1-leg minimum (long call/put),
+ * and no max-loss/margin/POP/R:R/liquidity/spread rejection. Those
+ * filters exist only as explicit user choices when set in filters, and
+ * are reported in explicitFiltersApplied with survivor counts.
+ */
+export const DEFAULT_GENERATOR_FILTERS: GeneratorFilters = {
+  mode: 'auto',
+  manualDirection: 'NEUTRAL',
+  targetPriceLow: null,
+  targetPriceHigh: null,
+  targetDateIso: null,
+  targetIvShiftPts: 0,
+  enabledFamilies: STRATEGY_FAMILIES.filter((f) => f.defaultSelected).map((f) => f.id),
+  primaryExpiry: null,
+  secondaryExpiry: null,
+  minLegs: 1,
+  maxLegs: 6,
+  lots: 1,
+  maxLossCap: null,
+  maxMarginCap: null,
+  minPopPct: 0,
+  minRiskReward: 0,
+  enforceLiquidity: false,
+  skipBlockedStrikes: true,
+  minLtp: 0,
+  minOi: 0,
+  minVolume: 0,
+  maxResults: 24,
+  maxSpreadPct: 0,
+  maxQuoteAgeSec: 0,
+  freshnessMaxAgeSec: 30,
+  weights: { ...DEFAULT_SCORE_WEIGHTS },
+  candidateBudget: 1200,
+};
+
+function explicitFilters(filters: GeneratorFilters): string[] {
+  const out: string[] = [];
+  if (filters.maxLossCap !== null) out.push(`explicit user max-loss cap ₹${filters.maxLossCap}`);
+  if (filters.maxMarginCap !== null) out.push(`explicit user margin cap ₹${filters.maxMarginCap}`);
+  if (filters.minPopPct > 0) out.push(`explicit user minimum POP ${filters.minPopPct}%`);
+  if (filters.minRiskReward > 0) out.push(`explicit user minimum Reward:Risk ${filters.minRiskReward}`);
+  if (filters.enforceLiquidity) out.push('explicit user liquidity enforcement');
+  if (filters.maxSpreadPct > 0) out.push(`explicit user max spread ${filters.maxSpreadPct}%`);
+  if (filters.maxQuoteAgeSec > 0) out.push(`explicit user max quote age ${filters.maxQuoteAgeSec}s`);
+  if (filters.minLegs > 1 || filters.maxLegs < 6) {
+    out.push(`explicit user leg-count range ${filters.minLegs}-${filters.maxLegs}`);
+  }
+  if (filters.mode === 'manual' && filters.targetPriceLow !== null && filters.targetPriceHigh !== null) {
+    out.push('explicit user manual target range');
+  }
+  return out;
 }
 
-function computeScore(
-  cand: ReturnType<typeof enumerateCandidates>[number],
-  analytics: ReturnType<typeof analyzeStrategy>,
-  bias: MarketBiasReport,
-  filters: GeneratorFilters,
-): ScoreBreakdown {
-  const notes: string[] = [];
+function candidateKey(cand: CandidateBlueprint): string {
+  const legs = cand.legs
+    .map((l) => `${l.expiry}:${l.strike}${l.optionType}${l.action[0]}${l.lots}`)
+    .sort()
+    .join('|');
+  return `${cand.family}|${legs}`;
+}
 
-  // 1. POP score (0-100)
-  const pop = clamp(analytics.popPct * 1.15);
-
-  // 2. ROM / Expected Value quality
-  const evNorm = analytics.margin.estimated > 0 ? (analytics.expectedValue / analytics.margin.estimated) * 100 : 0;
-  const romPart = analytics.romPct !== null ? clamp(analytics.romPct * 2.2) : 55;
-  const rrPart =
-    analytics.riskReward !== null ? clamp(analytics.riskReward * 32) : analytics.isUnlimitedProfit ? 70 : 40;
-  const romEv = clamp(romPart * 0.45 + rrPart * 0.35 + clamp(50 + evNorm * 8) * 0.2);
-
-  // 3. OI Safety Score (short legs placed outside Call/Put OI walls)
-  let oiSafety = 60;
-  const shorts = cand.legs.filter((l) => l.action === 'SELL');
-  if (shorts.length > 0 && (bias.callWallStrike !== null || bias.putWallStrike !== null)) {
-    let wallScore = 0;
-    for (const s of shorts) {
-      if (s.optionType === 'CE' && bias.callWallStrike !== null) {
-        if (s.strike >= bias.callWallStrike) {
-          wallScore += 100;
-          notes.push(`Short ${s.strike}CE ≥ Call Wall ${bias.callWallStrike}`);
-        } else {
-          const distPct = ((bias.callWallStrike - s.strike) / Math.max(1, bias.spot)) * 100;
-          wallScore += clamp(80 - distPct * 22);
-        }
-      } else if (s.optionType === 'PE' && bias.putWallStrike !== null) {
-        if (s.strike <= bias.putWallStrike) {
-          wallScore += 100;
-          notes.push(`Short ${s.strike}PE ≤ Put Wall ${bias.putWallStrike}`);
-        } else {
-          const distPct = ((s.strike - bias.putWallStrike) / Math.max(1, bias.spot)) * 100;
-          wallScore += clamp(80 - distPct * 22);
-        }
-      } else {
-        wallScore += 60;
+/** Round-robin by family so a bounded budget never starves whole families. */
+function pruneToBudget(
+  candidates: CandidateBlueprint[],
+  budget: number,
+): { kept: CandidateBlueprint[]; prunedCount: number } {
+  if (candidates.length <= budget) return { kept: candidates, prunedCount: 0 };
+  const byFamily = new Map<StrategyFamilyId, CandidateBlueprint[]>();
+  for (const c of candidates) {
+    byFamily.set(c.family, [...(byFamily.get(c.family) ?? []), c]);
+  }
+  const queues = [...byFamily.values()];
+  const kept: CandidateBlueprint[] = [];
+  let progressed = true;
+  while (kept.length < budget && progressed) {
+    progressed = false;
+    for (const q of queues) {
+      if (kept.length >= budget) break;
+      const next = q.shift();
+      if (next) {
+        kept.push(next);
+        progressed = true;
       }
     }
-    oiSafety = clamp(wallScore / shorts.length);
   }
-  if (bias.maxPain !== null && analytics.breakevens.length >= 2) {
-    const lo = Math.min(...analytics.breakevens);
-    const hi = Math.max(...analytics.breakevens);
-    if (bias.maxPain > lo && bias.maxPain < hi) {
-      oiSafety = clamp(oiSafety + 12);
-      notes.push(`Max Pain ${bias.maxPain} inside breakevens`);
+  return { kept, prunedCount: candidates.length - kept.length };
+}
+
+function validateCandidate(
+  cand: CandidateBlueprint,
+  market: UnderlyingMarketState,
+  primaryExpiry: string,
+  secondaryExpiry: string | null,
+  forwardRef: number,
+): string | null {
+  if (cand.legs.length === 0) return 'no legs';
+  const underlyings = new Set(cand.legs.map((l) => l.underlying.toUpperCase()));
+  if (underlyings.size !== 1 || !underlyings.has(market.underlying.toUpperCase())) {
+    return 'underlying mismatch';
+  }
+  for (const leg of cand.legs) {
+    if (!Number.isFinite(leg.strike) || leg.strike <= 0) return 'invalid strike';
+    if (!Number.isFinite(leg.lots) || leg.lots <= 0 || !Number.isInteger(leg.lots)) return 'invalid lots';
+    if (!Number.isFinite(leg.lotSize) || leg.lotSize <= 0) return 'invalid lot size';
+    if (!Number.isFinite(leg.entryPrice) || leg.entryPrice < 0) return 'invalid entry price';
+    if (leg.expiry !== primaryExpiry && leg.expiry !== secondaryExpiry) return 'expiry mismatch';
+    if (leg.bid != null && leg.ask != null && leg.ask < leg.bid) return 'crossed quote';
+    if (forwardRef > 0) {
+      const tol = Math.max(2, forwardRef * 0.005);
+      const intrinsic =
+        leg.optionType === 'CE'
+          ? Math.max(0, forwardRef - leg.strike)
+          : Math.max(0, leg.strike - forwardRef);
+      const upper = leg.optionType === 'CE' ? forwardRef : leg.strike;
+      if (leg.entryPrice < intrinsic - tol) return 'price below intrinsic (arbitrage/stale)';
+      if (leg.entryPrice > upper + tol) return 'price above no-arbitrage bound';
     }
   }
-
-  // 4. Greeks Quality aligned with IV regime
-  let greeksQuality = 55;
-  const theta = analytics.netGreeks.theta;
-  const vega = analytics.netGreeks.vega;
-  if (bias.volRegime === 'HIGH_IV') {
-    if (theta > 0) greeksQuality += 22;
-    if (vega < 0) greeksQuality += 18;
-    if (theta > 0 && vega < 0) notes.push('Positive Theta & Short Vega fit High IVP');
-  } else if (bias.volRegime === 'LOW_IV') {
-    if (vega > 0) greeksQuality += 25;
-    if (theta >= -150) greeksQuality += 12;
-    if (vega > 0) notes.push('Long Vega fits Low IVP');
-  } else {
-    if (theta > 0) greeksQuality += 20;
-    if (Math.abs(analytics.netGreeks.delta) < 12 * filters.lots) greeksQuality += 10;
-  }
-  // Directional alignment bonus
-  const desiredDir = filters.mode === 'auto' ? bias.direction : filters.manualDirection;
-  if (desiredDir === 'BULLISH' && (cand.category === 'BULLISH' || analytics.netGreeks.delta > 0)) {
-    greeksQuality += 15;
-  } else if (desiredDir === 'BEARISH' && (cand.category === 'BEARISH' || analytics.netGreeks.delta < 0)) {
-    greeksQuality += 15;
-  } else if (desiredDir === 'NEUTRAL' && cand.category === 'NEUTRAL') {
-    greeksQuality += 15;
-  }
-  greeksQuality = clamp(greeksQuality);
-
-  // 5. Liquidity & cost drag score
-  const avgWarnings =
-    cand.legs.reduce((s, l) => s + (l.warnings?.length ?? 0), 0) / Math.max(1, cand.legs.length);
-  const chargeDragPct =
-    analytics.maxProfit && analytics.maxProfit > 0
-      ? (analytics.charges.total / analytics.maxProfit) * 100
-      : 5;
-  const avgSpread = analytics.execution?.avgSpreadPct ?? null;
-  const spreadPenalty = avgSpread === null ? 6 : avgSpread * 2.2;
-  if (avgSpread !== null && avgSpread > 5) notes.push(`Wide spreads avg ${avgSpread.toFixed(1)}% — entry quality ${analytics.execution?.grade}`);
-  if (analytics.execution && analytics.execution.executableCoveragePct === 0) notes.push('LTP-priced: no bid/ask captured, verify spreads');
-  const liquidityCost = clamp(100 - avgWarnings * 20 - chargeDragPct * 2.5 - spreadPenalty);
-
-  const w = filters.weights;
-  const wSum = w.pop + w.romEv + w.oiSafety + w.greeksQuality + w.liquidityCost || 1;
-  const total =
-    (pop * w.pop +
-      romEv * w.romEv +
-      oiSafety * w.oiSafety +
-      greeksQuality * w.greeksQuality +
-      liquidityCost * w.liquidityCost) /
-    wSum;
-
-  return {
-    total: Math.round(total * 10) / 10,
-    pop: Math.round(pop),
-    romEv: Math.round(romEv),
-    oiSafety: Math.round(oiSafety),
-    greeksQuality: Math.round(greeksQuality),
-    liquidityCost: Math.round(liquidityCost),
-    notes: notes.slice(0, 3),
-  };
+  return null;
 }
 
 export function generateRankedStrategies(req: GenerationRequest): GenerationResult {
   const nowMs = req.nowMs ?? Date.now();
   const { market, filters, pricing, charges, margin } = req;
+  const budget = Math.max(1, Math.floor(req.candidateBudget ?? filters.candidateBudget ?? 1200));
+  const applied = explicitFilters(filters);
   const sortedExpiries = Object.keys(market.chains).sort();
   const primaryExp = filters.primaryExpiry && market.chains[filters.primaryExpiry]
     ? filters.primaryExpiry
@@ -167,13 +184,30 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       : sortedExpiries[0];
 
   const bias = analyzeMarketBias(market, primaryExp);
-  if (!primaryExp) {
-    return { bias, strategies: [], evaluatedCount: 0, filteredOutCount: 0, generatedAt: nowMs };
-  }
+  const empty = (notes: string[], gate?: FreshnessAssessment): GenerationResult => ({
+    gate,
+    bias,
+    strategies: [],
+    evaluatedCount: 0,
+    enumeratedCount: 0,
+    prunedCount: 0,
+    dedupedCount: 0,
+    invalidCount: 0,
+    budget,
+    filteredOutCount: 0,
+    explicitFiltersApplied: applied,
+    stale: false,
+    winnerCategories: [],
+    notes,
+    generatedAt: nowMs,
+  });
+  if (!primaryExp) return empty([`No option chain loaded for ${market.underlying}.`]);
+
   const gate = assessFreshness(market, nowMs, filters.freshnessMaxAgeSec ?? 30, primaryExp);
-  if (!gate.ok) {
-    return { gate, bias, strategies: [], evaluatedCount: 0, filteredOutCount: 0, generatedAt: nowMs };
-  }
+  const identityReasons = gate.reasons.filter((r) => /mismatch|fusion|belongs to/i.test(r));
+  if (identityReasons.length > 0) return empty(identityReasons, gate);
+  const stale = !gate.ok;
+  const staleReason = stale ? gate.reasons.join(' ') : undefined;
 
   const primary = market.chains[primaryExp];
   const secondaryExp =
@@ -183,14 +217,18 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
   const secondary = secondaryExp ? market.chains[secondaryExp] : null;
   const spotRef = market.spotPrice?.value ?? primary.futurePrice;
   const fwdRef = primary.futurePrice > 0 ? primary.futurePrice : spotRef;
+  const regime = classifyMarketRegime(market, [], primaryExp);
 
   const validCheck = (c: OptionContract): boolean => {
-    if (!Number.isFinite(c.ltp) || c.ltp < filters.minLtp) return false;
+    if (!Number.isFinite(c.ltp) || c.ltp <= 0 || c.ltp < filters.minLtp) return false;
+    if (!Number.isFinite(c.strike) || c.strike <= 0) return false;
+    if (!Number.isFinite(c.lotSize) || c.lotSize <= 0) return false;
+    if (c.underlying.toUpperCase() !== market.underlying.toUpperCase()) return false;
+    if (filters.skipBlockedStrikes && c.isBlocked) return false;
     const sp = contractSpreadPct(c);
     if (sp !== null && filters.maxSpreadPct > 0 && sp > filters.maxSpreadPct) return false;
     const quoteTs = c.quoteUpdatedAt ?? c.updatedAt;
     if (filters.maxQuoteAgeSec > 0 && quoteTs > 0 && nowMs - quoteTs > filters.maxQuoteAgeSec * 1000) return false;
-    if (filters.skipBlockedStrikes && c.isBlocked) return false;
     if (filters.enforceLiquidity) {
       if (!c.isLiquid) return false;
       if (c.liquidityWarnings && c.liquidityWarnings.length > 0) return false;
@@ -200,7 +238,6 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
     return true;
   };
 
-  // Precompute smiles once per generation pass for fast Sticky-Delta & Implied-PDF scoring
   const smilesByExpiry: Record<string, ExpiryVolSmile> = {
     [primaryExp]: buildExpiryVolSmile(primary),
   };
@@ -208,22 +245,38 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
     smilesByExpiry[secondaryExp] = buildExpiryVolSmile(secondary);
   }
 
-  let activeFamilies: Set<StrategyFamilyId>;
-  if (filters.enabledFamilies.length > 0) {
-    activeFamilies = new Set(filters.enabledFamilies);
-  } else {
-    activeFamilies = new Set(bias.recommendedFamilies);
-  }
+  const activeFamilies: Set<StrategyFamilyId> =
+    filters.enabledFamilies.length > 0
+      ? new Set(filters.enabledFamilies)
+      : new Set(STRATEGY_FAMILIES.map((f) => f.id));
 
-  // Always construct strategies at base 1-lot scale (ratio/butterfly internals preserve 1:2 minimum unit)
-  const lockedLots = 1;
-  const candidates = enumerateCandidates(primary, secondary, activeFamilies, lockedLots, validCheck);
+  const enumerated = enumerateCandidates(primary, secondary, activeFamilies, 1, validCheck);
+  const seen = new Set<string>();
+  const deduped: CandidateBlueprint[] = [];
+  let dedupedCount = 0;
+  for (const cand of enumerated) {
+    const key = candidateKey(cand);
+    if (seen.has(key)) {
+      dedupedCount += 1;
+      continue;
+    }
+    seen.add(key);
+    deduped.push(cand);
+  }
+  const { kept, prunedCount } = pruneToBudget(deduped, budget);
+
   let filteredOutCount = 0;
+  let invalidCount = 0;
   const scored: RankedStrategy[] = [];
 
-  for (const cand of candidates) {
+  for (const cand of kept) {
     if (cand.legs.length < filters.minLegs || cand.legs.length > filters.maxLegs) {
       filteredOutCount += 1;
+      continue;
+    }
+    const invalid = validateCandidate(cand, market, primaryExp, secondaryExp, fwdRef);
+    if (invalid) {
+      invalidCount += 1;
       continue;
     }
 
@@ -235,9 +288,10 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       smilesByExpiry,
       curvePoints: 100,
       skipGreekCurve: true,
+      dataUpdatedAt: primary.updatedAt > 0 ? primary.updatedAt : undefined,
+      stale,
     });
 
-    // Hard constraints
     if (filters.maxLossCap !== null) {
       if (analytics.isUnlimitedLoss || (analytics.maxLoss !== null && analytics.maxLoss > filters.maxLossCap)) {
         filteredOutCount += 1;
@@ -253,16 +307,11 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       continue;
     }
     if (filters.minRiskReward > 0) {
-      if (
-        analytics.isUnlimitedLoss ||
-        (analytics.riskReward !== null && analytics.riskReward < filters.minRiskReward)
-      ) {
+      if (analytics.riskReward === null || analytics.riskReward < filters.minRiskReward) {
         filteredOutCount += 1;
         continue;
       }
     }
-
-    // Manual target range filter: require positive P&L inside user's expected range midpoint
     if (filters.mode === 'manual' && filters.targetPriceLow !== null && filters.targetPriceHigh !== null) {
       const mid = 0.5 * (filters.targetPriceLow + filters.targetPriceHigh);
       const nearest = analytics.curve.reduce((best, p) =>
@@ -274,13 +323,17 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       }
     }
 
-    const score = computeScore(cand, analytics, bias, filters);
-    const penalty = req.familyScorePenalty?.[cand.family] ?? 0;
-    if (penalty > 0) {
-      score.total = Math.max(0, Math.round((score.total - penalty) * 10) / 10);
-      score.notes = [`Journal demotion −${penalty.toFixed(0)} (proven negative expectancy)`, ...score.notes].slice(0, 3);
-    }
-    const id = `${cand.family}-${cand.legs.map((l) => `${l.expiry}:${l.strike}${l.optionType}${l.action[0]}${l.lots}`).join('|')}`;
+    const id = `${market.underlying}-${cand.family}-${cand.legs
+      .map((l) => `${l.expiry}:${l.strike}${l.optionType}${l.action[0]}${l.lots}`)
+      .join('|')}`;
+    const labels = [
+      ...(cand.labels ?? []),
+      ...(analytics.isUnlimitedLoss ? ['Undefined (unlimited) max loss'] : []),
+      ...(analytics.isUnlimitedProfit ? ['Unbounded max profit'] : []),
+      ...(stale ? ['Stale data — excluded from winner categories'] : []),
+      ...(analytics.quoteQuality === 'LTP_ONLY' ? ['Liquidity unverified (no bid/ask)'] : []),
+      ...(analytics.ivSource === 'ASSUMED' ? ['Assumed IV'] : []),
+    ];
     scored.push({
       id,
       name: cand.name,
@@ -288,30 +341,54 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       category: cand.category,
       legs: cand.legs,
       analytics,
-      score,
+      score: {
+        total: 0, pop: null, rewardRisk: null, expectedValue: null, roi: null,
+        regimeFit: null, liquidity: null, historicalAccuracy: null, notes: [],
+      },
       generatedAt: nowMs,
-      rationale: score.notes.join(' • ') || `${cand.category} setup matching ${bias.direction} / ${bias.volRegime.replace('_', ' ')}`,
+      rationale: `${cand.category} setup; ${regime.label.toLowerCase()}; POP ${analytics.popPct.toFixed(1)}% (${analytics.popModelLabel}).`,
+      underlying: market.underlying,
+      expiry: primaryExp,
+      regimeLabel: regime.label,
+      dataUpdatedAt: primary.updatedAt > 0 ? primary.updatedAt : undefined,
+      stale,
+      staleReason,
+      labels,
+      regimeFitScore: regime.fitForFamily(cand.family, cand.category),
+      historicalAccuracyScore: req.historicalAccuracyByFamily?.[cand.family] ?? null,
     });
   }
 
-  // Sort by composite score descending and deduplicate for diverse top results
-  scored.sort((a, b) => b.score.total - a.score.total);
-  const perFamilyCount = new Map<StrategyFamilyId, number>();
-  const diverse: RankedStrategy[] = [];
-  for (const s of scored) {
-    const cnt = perFamilyCount.get(s.family) ?? 0;
-    if (cnt >= 4) continue;
-    perFamilyCount.set(s.family, cnt + 1);
-    diverse.push(s);
-    if (diverse.length >= filters.maxResults) break;
-  }
+  const ranked = rankOpportunities(scored, filters.weights, {
+    historicalAccuracyByFamily: req.historicalAccuracyByFamily,
+  });
+  const winnerCategories = selectWinnerCategories(ranked);
+  const notes: string[] = [
+    `Evaluated ${ranked.length} of ${enumerated.length} enumerated candidates (budget ${budget}, pruned ${prunedCount}, deduped ${dedupedCount}, invalid ${invalidCount}, explicit-filtered ${filteredOutCount}).`,
+    ...(applied.length > 0
+      ? [`Explicit user filters applied: ${applied.join('; ')}. Survivors: ${ranked.length}.`]
+      : ['No max-loss/margin/POP/R:R/defined-risk exclusion applied.']),
+    ...(stale ? [`Stale data labelled, not hidden: ${staleReason}`] : []),
+    ...regime.caveats,
+  ];
 
   return {
     gate,
     bias,
-    strategies: diverse,
-    evaluatedCount: candidates.length,
+    regime,
+    strategies: ranked.slice(0, Math.max(0, filters.maxResults)),
+    evaluatedCount: ranked.length,
+    enumeratedCount: enumerated.length,
+    prunedCount,
+    dedupedCount,
+    invalidCount,
+    budget,
     filteredOutCount,
+    explicitFiltersApplied: applied,
+    stale,
+    staleReason,
+    winnerCategories,
+    notes,
     generatedAt: nowMs,
   };
 }

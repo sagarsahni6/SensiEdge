@@ -14,7 +14,6 @@ export function ensurePages(opts: {
   underlying?: string;
   manual?: boolean;
   manualScope?: 'configured' | 'core-suite';
-  includePositions?: boolean;
   waitForLiveMs?: number;
   keepSeparate?: boolean;
   waitForMetrics?: boolean;
@@ -29,7 +28,6 @@ export function ensurePages(opts: {
           underlying: opts.underlying,
           manual: opts.manual,
           manualScope: opts.manualScope,
-          includePositions: opts.includePositions,
           waitForLiveMs: opts.waitForLiveMs,
           keepSeparate: opts.keepSeparate,
           waitForMetrics: opts.waitForMetrics,

@@ -1,4 +1,26 @@
 import type { StrategyExportV1, StrategyFamilyId, StrategyLeg } from '../types/strategy';
+import type { SavedOpportunity, ScoreBreakdown, ScoreWeights } from '../ui/utils/opportunities';
+
+/** v2 export: legs plus metrics/model/timestamp/weights for auditability. */
+export interface StrategyExportV2 {
+  schema: 'sensiedge-v2';
+  exportedAt: string;
+  underlying: string;
+  name: string;
+  family: StrategyFamilyId;
+  expiry?: string;
+  regimeLabel?: string;
+  legs: StrategyLeg[];
+  metrics?: SavedOpportunity['metrics'];
+  breakdown?: ScoreBreakdown;
+  weights?: ScoreWeights;
+  winnerCategories?: string[];
+  assumptions?: string[];
+  limitations?: string[];
+  generatedAt?: number;
+  dataUpdatedAt?: number | null;
+  notes?: string;
+}
 
 export function serializeStrategyJson(
   underlying: string,
@@ -6,24 +28,51 @@ export function serializeStrategyJson(
   family: StrategyFamilyId,
   legs: StrategyLeg[],
   notes?: string,
+  extra: Omit<StrategyExportV2, 'schema' | 'exportedAt' | 'underlying' | 'name' | 'family' | 'legs' | 'notes'> = {},
 ): string {
-  const doc: StrategyExportV1 = {
-    schema: 'sensiedge-v1',
+  const doc: StrategyExportV2 = {
+    schema: 'sensiedge-v2',
     exportedAt: new Date().toISOString(),
     underlying,
     name,
     family,
     legs,
     notes,
+    ...extra,
   };
   return JSON.stringify(doc, null, 2);
 }
 
-export function parseStrategyJson(raw: string): StrategyExportV1 {
+export function serializeSavedOpportunityJson(saved: SavedOpportunity): string {
+  return serializeStrategyJson(
+    saved.symbol,
+    saved.name,
+    saved.family as StrategyFamilyId,
+    saved.legs,
+    saved.rationale,
+    {
+      expiry: saved.expiry,
+      regimeLabel: saved.regimeLabel,
+      metrics: saved.metrics,
+      breakdown: saved.breakdown,
+      weights: saved.weights,
+      winnerCategories: saved.winnerCategories,
+      assumptions: saved.assumptions,
+      limitations: saved.limitations,
+      generatedAt: saved.generatedAt,
+      dataUpdatedAt: saved.dataUpdatedAt,
+    },
+  );
+}
+
+/** Parse v1 or v2 strategy JSON. Returns the v1-shaped core for Builder import. */
+export function parseStrategyJson(raw: string): StrategyExportV1 & { metrics?: SavedOpportunity['metrics']; weights?: ScoreWeights } {
   if (raw.length > 256_000) throw new Error('Import file too large.');
-  const parsed = JSON.parse(raw) as Partial<StrategyExportV1>;
+  const parsed = JSON.parse(raw) as Partial<StrategyExportV2> & Partial<StrategyExportV1>;
   if (!parsed || typeof parsed !== 'object') throw new Error('Invalid JSON object.');
-  if (parsed.schema !== 'sensiedge-v1') throw new Error('Unsupported schema (expected sensiedge-v1).');
+  if (parsed.schema !== 'sensiedge-v1' && parsed.schema !== 'sensiedge-v2') {
+    throw new Error('Unsupported schema (expected sensiedge-v1 or sensiedge-v2).');
+  }
   if (!Array.isArray(parsed.legs) || parsed.legs.length === 0 || parsed.legs.length > 12) {
     throw new Error('Strategy must contain 1-12 legs.');
   }
@@ -41,7 +90,6 @@ export function parseStrategyJson(raw: string): StrategyExportV1 {
     if (!Number.isFinite(iv) || iv < 0 || iv > 3) throw bad('iv must be decimal 0-3');
     const underlying = String(leg.underlying ?? parsed.underlying ?? '').toUpperCase();
     if (!/^[A-Z0-9&-]{1,20}$/.test(underlying)) throw bad('underlying symbol invalid');
-    // Rebuild with known fields only (drops unknown/proto keys).
     return {
       id: String(leg.id ?? `imported-${i + 1}`).slice(0, 80),
       underlying,
@@ -69,5 +117,7 @@ export function parseStrategyJson(raw: string): StrategyExportV1 {
     family: parsed.family ?? 'custom',
     legs,
     notes: parsed.notes ? String(parsed.notes).slice(0, 1000) : undefined,
+    metrics: parsed.schema === 'sensiedge-v2' ? parsed.metrics : undefined,
+    weights: parsed.schema === 'sensiedge-v2' ? parsed.weights : undefined,
   };
 }

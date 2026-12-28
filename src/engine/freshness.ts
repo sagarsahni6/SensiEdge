@@ -1,8 +1,8 @@
 import type { UnderlyingMarketState } from '../types/market';
 
 /**
- * Freshness & identity gate (Bundle A #2): stale or mismatched data is
- * NO-TRADE, never silently fused. maxAgeSec <= 0 disables the age check
+ * Freshness & identity gate (Bundle A #2): stale data is labelled and excluded from winners;
+ * identity mismatches are invalid and never silently fused. maxAgeSec <= 0 disables the age check
  * (identity checks still apply).
  */
 

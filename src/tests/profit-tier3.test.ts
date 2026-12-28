@@ -1,52 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { backtestHistory, parseHistoryCsv } from '../engine/backtest';
-import { exactMarginUsable, planBasket, strategyKey } from '../engine/basket-execution';
 import { DEFAULT_CHARGES_CONFIG } from '../engine/charges';
-import { DEFAULT_FREEZE_QTY_MAP } from '../engine/order-slice';
 import { evaluateSmartAlerts } from '../engine/smart-alerts';
-import type { StrategyLeg } from '../types/strategy';
 import type { IntradaySnapshotRow, UnderlyingMarketState } from '../types/market';
 
 const NOW = Date.UTC(2026, 11, 25, 10, 0, 0);
 
-function leg(partial: Partial<StrategyLeg>): StrategyLeg {
-  return {
-    id: 'l', underlying: 'NIFTY', expiry: '2026-12-29', strike: 25300, optionType: 'CE',
-    action: 'SELL', lots: 1, lotSize: 65, entryPrice: 80, currentLtp: 78, iv: 0.14,
-    forwardPrice: 25300, bid: 77, ask: 79, priceSource: 'EXECUTABLE', ...partial,
-  };
-}
-
-describe('Tier 3 — basket execution', () => {
-  it('buy wings first, limit prices, freeze-slice charges', () => {
-    const legs = [
-      leg({ id: 'short-ce', strike: 25500 }),
-      leg({ id: 'wing-ce', strike: 25700, action: 'BUY', entryPrice: 40, currentLtp: 38, bid: 37, ask: 39 }),
-      leg({ id: 'short-pe', strike: 25100, optionType: 'PE' }),
-      leg({ id: 'wing-pe', strike: 24900, optionType: 'PE', action: 'BUY', entryPrice: 40, currentLtp: 38, bid: 37, ask: 39 }),
-    ];
-    const plan = planBasket(legs, DEFAULT_CHARGES_CONFIG, DEFAULT_FREEZE_QTY_MAP);
-    expect(plan.steps.slice(0, 2).every((s) => s.action === 'BUY')).toBe(true);
-    expect(plan.steps.every((s) => s.limitPrice !== null)).toBe(true);
-    expect(plan.totalOrders).toBe(4);
-
-    const big = planBasket(
-      [leg({ id: 'big', lots: 40 })], // 40*65=2600 > freeze 1800
-      DEFAULT_CHARGES_CONFIG, DEFAULT_FREEZE_QTY_MAP,
-    );
-    expect(big.totalOrders).toBeGreaterThan(1);
-    expect(big.slicedCharges).toBeGreaterThan(big.unslicedCharges);
-  });
-
-  it('exact margin identity + TTL gate', () => {
-    const legs = [leg({})];
-    const rec = { strategyKey: strategyKey(legs), total: 120000, fetchedAt: NOW };
-    expect(exactMarginUsable(rec, legs, NOW + 5000).usable).toBe(true);
-    expect(exactMarginUsable(rec, legs, NOW + 60_000).usable).toBe(false);
-    expect(exactMarginUsable(rec, [leg({ strike: 25400 })], NOW).usable).toBe(false);
-    expect(exactMarginUsable(null, legs, NOW).usable).toBe(false);
-  });
-});
 
 describe('Tier 3 — smart alerts', () => {
   const market = (updatedAt: number, spot: number): UnderlyingMarketState => ({
@@ -107,6 +66,8 @@ describe('Tier 3 — CSV backtest', () => {
     expect(res.trades).toBe(4);
     expect(res.walkForward.map((w) => w.period)).toEqual(['2026-12', '2027-01']);
     expect(res.limitations.join(' ')).toMatch(/Survivorship/);
+    expect(res.kind).toMatch(/NOT_GENUINE/);
+    expect(res.sufficient).toBe(false);
     expect(res.maxDrawdown).toBeGreaterThanOrEqual(0);
     const long = backtestHistory(rows, 'long_straddle', 65, DEFAULT_CHARGES_CONFIG);
     expect(long.trades).toBe(4);

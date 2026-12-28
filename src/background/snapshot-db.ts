@@ -65,7 +65,7 @@ export async function updateBlastOutcomes(underlying: string, currentSpot: numbe
     // miss into a hit; it simply closes the row as evaluated.
     const withinWindow = ageMs <= 45 * 60_000;
     const bestMove = withinWindow ? Math.max(r.maxFavMovePts ?? 0, rawMove) : (r.maxFavMovePts ?? 0);
-    const hitTarget = r.projectedMovePts > 0 && bestMove >= r.projectedMovePts * 0.5;
+    const hitTarget = r.projectedMovePts !== null && r.projectedMovePts > 0 && bestMove >= r.projectedMovePts * 0.5;
     if (hitTarget || ageMs >= 45 * 60_000) {
       await db.blastSignals.update(r.id, {
         maxFavMovePts: Math.round(bestMove),

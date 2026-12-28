@@ -93,7 +93,7 @@ export function EdgeView() {
             {regime.trendPct !== null ? ` • trend ${regime.trendPct}%` : ''}
             {regime.ivChangePts !== null ? ` • IV ${regime.ivChangePts > 0 ? '+' : ''}${regime.ivChangePts}pts` : ''}
             <div className="text-muted">{regime.note}</div>
-            <div className="text-muted">Allowed: {regime.allowedFamilies.join(', ') || '—'}</div>
+            <div className="text-muted">Preferred (fit ≥60, none blocked): {regime.preferredFamilies.join(', ') || '—'}</div>
           </div>
           <div style={{ fontSize: 11, marginTop: 7 }}>
             <strong>Event playbook</strong>
@@ -102,9 +102,9 @@ export function EdgeView() {
             <div className="text-muted">{event.suggestion}</div>
           </div>
           <div style={{ fontSize: 11, marginTop: 7 }}>
-            <strong>0DTE</strong> • IST {zero.istTime} • {zero.entryAllowed ? 'ENTRY WINDOW OPEN' : 'entries blocked'}
+            <strong>0DTE context</strong> • IST {zero.istTime} • {zero.windowLabel}
             {zero.pinStrike !== null ? ` • pin ${zero.pinStrike}${zero.pinProbabilityPct !== null ? ` (~${zero.pinProbabilityPct}% heuristic)` : ''}` : ''}
-            <div className="text-muted">{zero.gateReason} {zero.thetaClockNote}</div>
+            <div className="text-muted">{zero.note} {zero.thetaClockNote}</div>
           </div>
           {replay && replay.steps.length > 0 && (
             <div style={{ fontSize: 11, marginTop: 7 }}>

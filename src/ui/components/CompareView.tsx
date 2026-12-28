@@ -4,6 +4,88 @@ import { PayoffChart } from '../charts/PayoffChart';
 import { evaluatePortfolioPnlAt } from '../../engine/payoff';
 import { calculateStrategyCharges } from '../../engine/charges';
 import { fmtInr } from '../utils/format';
+import { timestampWithAge } from '../utils/opportunities';
+import { exportSavedOpportunitiesCsv, triggerDownload } from '../../exports/csv-export';
+
+function SavedSnapshotCompare() {
+  const saved = useAppStore((s) => s.savedOpportunities);
+  const compareIds = useAppStore((s) => s.compareIds);
+  const toggleCompare = useAppStore((s) => s.toggleCompare);
+  const clearCompare = useAppStore((s) => s.clearCompare);
+  const removeSaved = useAppStore((s) => s.removeSavedOpportunity);
+  const setToast = useAppStore((s) => s.setToast);
+  const selected = compareIds
+    .map((id) => saved.find((x) => x.id === id))
+    .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  if (saved.length === 0) return null;
+  const rows: Array<[string, (x: (typeof saved)[number]) => string]> = [
+    ['Symbol / Strategy', (x) => `${x.symbol} — ${x.name}`],
+    ['Expiry / Regime', (x) => `${x.expiry} / ${x.regimeLabel}`],
+    ['Balanced', (x) => x.breakdown.total.toFixed(1)],
+    ['POP', (x) => `${x.metrics.popPct.toFixed(1)}% (${x.metrics.popModelLabel})`],
+    ['R:R', (x) => x.metrics.rewardRiskLabel],
+    ['EV', (x) => fmtInr(x.metrics.expectedValue, true)],
+    ['ROI', (x) => `${x.metrics.roiPct === null ? '—' : `${x.metrics.roiPct.toFixed(1)}%`} (${x.metrics.roiDenominatorLabel})`],
+    ['Max Profit', (x) => (x.metrics.isUnlimitedProfit ? 'Unlimited' : fmtInr(x.metrics.maxProfit))],
+    ['Max Loss (display)', (x) => (x.metrics.isUnlimitedLoss ? 'Undefined' : fmtInr(x.metrics.maxLoss))],
+    ['Liquidity', (x) => (x.metrics.liquidityScore === null ? 'unavailable' : x.metrics.liquidityScore.toFixed(0))],
+    ['Saved', (x) => timestampWithAge(x.savedAt)],
+    ['Generated', (x) => timestampWithAge(x.generatedAt)],
+    ['Source age at save', (x) => (x.sourceAgeSec === null ? 'unavailable' : `${x.sourceAgeSec}s`)],
+  ];
+  return (
+    <div className="card" style={{ overflowX: 'auto' }}>
+      <div className="card-title">
+        <span>Saved Snapshot Compare ({selected.length}/4, cross-symbol)</span>
+        <span style={{ display: 'flex', gap: 4 }}>
+          <button className="btn btn-xs" disabled={selected.length === 0}
+            onClick={() => {
+              triggerDownload('sensiedge-compare.csv', exportSavedOpportunitiesCsv(selected), 'text/csv');
+              setToast('Exported compare CSV.');
+            }}>
+            Export CSV
+          </button>
+          <button className="btn btn-xs btn-danger" onClick={clearCompare}>Clear compare</button>
+        </span>
+      </div>
+      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 6 }}>
+        {saved.map((x) => (
+          <span key={x.id} style={{ display: 'inline-flex', gap: 2, alignItems: 'center' }}>
+            <button
+              className={`chip ${compareIds.includes(x.id) ? 'active' : ''}`}
+              aria-pressed={compareIds.includes(x.id)}
+              aria-label={`${compareIds.includes(x.id) ? 'Remove' : 'Add'} ${x.symbol} ${x.name} ${compareIds.includes(x.id) ? 'from' : 'to'} compare`}
+              onClick={() => toggleCompare(x.id)}
+            >
+              {x.symbol} {x.name} ({x.breakdown.total.toFixed(0)})
+            </button>
+            <button className="btn btn-xs btn-icon" aria-label={`Delete saved ${x.symbol} ${x.name}`}
+              onClick={() => removeSaved(x.id)}>
+              <X size={10} aria-hidden="true" />
+            </button>
+          </span>
+        ))}
+      </div>
+      {selected.length === 0 ? (
+        <div className="dim" style={{ fontSize: 11 }}>Select up to 4 saved snapshots to compare side-by-side.</div>
+      ) : (
+        <table className="table mono">
+          <thead>
+            <tr><th>Metric</th>{selected.map((x) => <th key={x.id}>{x.symbol}</th>)}</tr>
+          </thead>
+          <tbody>
+            {rows.map(([label, get]) => (
+              <tr key={label}>
+                <td className="muted">{label}</td>
+                {selected.map((x) => <td key={x.id}>{get(x)}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
 
 const COMPARE_COLORS = ['#10d98a', '#38bdf8', '#fbbf24', '#c084fc'];
 
@@ -22,14 +104,17 @@ export function CompareView() {
 
   if (pinned.length === 0) {
     return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <SavedSnapshotCompare />
       <div className="card empty-state">
         <div style={{ fontWeight: 600 }}>No strategies pinned yet</div>
         <div className="dim" style={{ fontSize: 11 }}>
           Pin 2–4 strategies from <strong>Scan</strong> or <strong>Payoff</strong> to overlay payoff curves &amp; compare Greeks side-by-side.
         </div>
-        <button className="btn btn-primary" onClick={() => setActiveTab('scan')}>
-          Browse Strategies
+        <button className="btn btn-primary" onClick={() => setActiveTab('dashboard')}>
+          Browse Dashboard Opportunities
         </button>
+      </div>
       </div>
     );
   }
@@ -54,6 +139,7 @@ export function CompareView() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <SavedSnapshotCompare />
       <div className="card">
         <div className="card-title">
           <span>Overlay Comparison ({pinned.length}/4)</span>
@@ -76,7 +162,10 @@ export function CompareView() {
               style={{ borderColor: COMPARE_COLORS[idx % COMPARE_COLORS.length], color: COMPARE_COLORS[idx % COMPARE_COLORS.length], display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
               {s.name}
-              <X size={10} onClick={() => togglePin(s.id)} style={{ cursor: 'pointer' }} />
+              <button type="button" className="btn btn-xs btn-icon" aria-label={`Unpin ${s.name}`}
+                onClick={() => togglePin(s.id)}>
+                <X size={10} aria-hidden="true" />
+              </button>
             </span>
           ))}
         </div>
@@ -107,13 +196,13 @@ export function CompareView() {
             <tr>
               <td className="muted">Max Profit</td>
               {pinned.map((s) => (
-                <td key={s.id} className="pos">{s.analytics.isUnlimitedProfit ? '∞' : fmtInr(s.analytics.maxProfit)}</td>
+                <td key={s.id} className="pos">{s.analytics.isUnlimitedProfit ? 'Unlimited' : fmtInr(s.analytics.maxProfit)}</td>
               ))}
             </tr>
             <tr>
               <td className="muted">Max Loss</td>
               {pinned.map((s) => (
-                <td key={s.id} className="neg">{s.analytics.isUnlimitedLoss ? '∞' : fmtInr(s.analytics.maxLoss)}</td>
+                <td key={s.id} className="neg">{s.analytics.isUnlimitedLoss ? 'Undefined' : fmtInr(s.analytics.maxLoss)}</td>
               ))}
             </tr>
             <tr>
@@ -146,12 +235,12 @@ export function CompareView() {
               })}
             </tr>
             <tr>
-              <td className="muted">ROM</td>
+              <td className="muted">ROI (margin)</td>
               {pinned.map((s) => {
                 const ex = exactMarginById[s.id];
                 const m = ex?.total ?? s.analytics.margin.estimated;
                 const rom = s.analytics.maxProfit !== null && m > 0 ? (s.analytics.maxProfit / m) * 100 : null;
-                return <td key={s.id}>{rom !== null ? `${rom.toFixed(1)}%` : '∞'}</td>;
+                return <td key={s.id}>{rom !== null ? `${rom.toFixed(1)}%` : '—'}</td>;
               })}
             </tr>
             <tr>

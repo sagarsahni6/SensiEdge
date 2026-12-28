@@ -18,7 +18,7 @@ export interface OpportunityScore {
   spot: number;
   expiry: string;
   dteDays: number;
-  score: number; // 0-100
+  score: number | null; // 0-100, null when no archetype input is captured
   archetype: EdgeArchetype;
   direction: 'BULLISH' | 'BEARISH' | 'NEUTRAL' | 'VOLATILE';
   ivp: number | null;
@@ -34,6 +34,8 @@ export interface OpportunityScore {
   eventFlags: EventRiskFlag[];
   hasHighEventRisk: boolean;
   hasConflict: boolean;
+  unavailableFactors: string[];
+  caveats: string[];
   updatedAt: number;
 }
 
@@ -67,48 +69,50 @@ export function scoreUnderlyingOpportunity(
 
   // Score each of the 4 opportunity archetypes independently
   // 1. High-IVP Selling Edge
-  let sellScore = 30;
+  let sellScore: number | null = null;
   if (ivp !== null) {
     if (ivp >= 75) sellScore = 88;
     else if (ivp >= 60) sellScore = 76;
     else if (ivp >= 45) sellScore = 54;
     else sellScore = 30;
-  }
-  if (bias.callWallStrike && bias.putWallStrike && bias.callWallStrike > spot && bias.putWallStrike < spot) {
-    sellScore = clamp(sellScore + 10);
-  }
-  if (hasHighEventRisk) {
-    sellScore = clamp(sellScore - 28); // penalize selling vol straight into high-impact event
+    if (bias.callWallStrike && bias.putWallStrike && bias.callWallStrike > spot && bias.putWallStrike < spot) {
+      sellScore = clamp(sellScore + 10);
+    }
   }
 
   // 2. Low-IVP Volatility / Calendar Edge
-  let calScore = 28;
+  let calScore: number | null = null;
   if (ivp !== null) {
     if (ivp <= 20) calScore = 84;
     else if (ivp <= 32) calScore = 72;
     else if (ivp <= 45) calScore = 52;
+    else calScore = 30;
   }
-  if (slope !== null) {
+  if (calScore !== null && slope !== null) {
     if (slope >= 2.0) calScore = clamp(calScore + 16);
     else if (slope >= 0.8) calScore = clamp(calScore + 10);
     else if (slope < -1.0) calScore = clamp(calScore - 15);
   }
 
   // 3. Directional Breakout / Momentum
-  let dirScore = 25;
   const hasExtremePcr = pcr !== null && (pcr >= 1.25 || pcr <= 0.68);
-  const spotChg = Math.abs(market.spotChangePct?.value ?? 0);
-  if (hasExtremePcr) dirScore += 28;
-  if (bias.futuresBuildup === 'LONG_BUILDUP' || bias.futuresBuildup === 'SHORT_BUILDUP') dirScore += 20;
-  if (spotChg >= 0.8) dirScore += 14;
-  if (market.fiiDii?.fiiCashNet !== undefined && Math.abs(market.fiiDii.fiiCashNet) > 1000) {
-    dirScore += 8;
+  const spotChg = market.spotChangePct?.value != null ? Math.abs(market.spotChangePct.value) : null;
+  let dirScore: number | null = null;
+  if (pcr !== null || spotChg !== null || bias.futuresBuildup !== 'UNKNOWN') {
+    dirScore = 25;
+    if (hasExtremePcr) dirScore += 28;
+    if (bias.futuresBuildup === 'LONG_BUILDUP' || bias.futuresBuildup === 'SHORT_BUILDUP') dirScore += 20;
+    if (spotChg !== null && spotChg >= 0.8) dirScore += 14;
+    if (market.fiiDii?.fiiCashNet !== undefined && Math.abs(market.fiiDii.fiiCashNet) > 1000) {
+      dirScore += 8;
+    }
+    dirScore = clamp(dirScore);
   }
-  dirScore = clamp(dirScore);
 
   // 4. Expiry-Day Pin / Max-Pain Magnet
-  let pinScore = 20;
+  let pinScore: number | null = null;
   if (dteDays <= 2.5 && mp !== null) {
+    pinScore = 20;
     const mpDistPct = (Math.abs(spot - mp) / spot) * 100;
     if (dteDays <= 1.0 && mpDistPct <= 0.4) pinScore = 90;
     else if (mpDistPct <= 0.6) pinScore = 78;
@@ -118,18 +122,20 @@ export function scoreUnderlyingOpportunity(
     }
   }
 
-  const rankedArchetypes: Array<{ id: EdgeArchetype; score: number }> = (
-    [
-      { id: 'HIGH_IV_SELLING', score: sellScore },
-      { id: 'LOW_IV_CALENDAR', score: calScore },
-      { id: 'DIRECTIONAL_BREAKOUT', score: dirScore },
-      { id: 'EXPIRY_PIN', score: pinScore },
-    ] satisfies Array<{ id: EdgeArchetype; score: number }>
-  ).sort((a, b) => b.score - a.score);
+  const archetypeScores: Array<{ id: EdgeArchetype; score: number | null }> = [
+    { id: 'HIGH_IV_SELLING', score: sellScore },
+    { id: 'LOW_IV_CALENDAR', score: calScore },
+    { id: 'DIRECTIONAL_BREAKOUT', score: dirScore },
+    { id: 'EXPIRY_PIN', score: pinScore },
+  ];
+  const rankedArchetypes = archetypeScores
+    .filter((x): x is { id: EdgeArchetype; score: number } => x.score !== null)
+    .sort((a, b) => b.score - a.score);
+  const unavailableFactors = archetypeScores.filter((x) => x.score === null).map((x) => x.id);
 
   const winner = rankedArchetypes[0];
-  let score = winner.score;
-  const archetype: EdgeArchetype = winner.score >= 50 ? winner.id : 'NO_CLEAR_EDGE';
+  const score: number | null = winner ? winner.score : null;
+  const archetype: EdgeArchetype = winner && winner.score >= 50 ? winner.id : 'NO_CLEAR_EDGE';
 
   const reasons: string[] = [];
   const warnings: string[] = [];
@@ -156,20 +162,22 @@ export function scoreUnderlyingOpportunity(
       ((oiFlow.lean === 'BULL' && pcrSig.lean === 'BEAR') || (oiFlow.lean === 'BEAR' && pcrSig.lean === 'BULL')),
   );
   if (hasConflict) {
-    score -= 14;
-    warnings.push('Conflicting signals: PCR vs intraday OI flow disagree.');
+    warnings.push('Conflicting signals: PCR vs intraday OI flow disagree (labelled, not score-penalized).');
   }
 
   // Liquidity / warning penalty
   const allContracts = [...Object.values(chain.calls), ...Object.values(chain.puts)];
   const liquidCount = allContracts.filter((c) => c.isLiquid && !c.isBlocked && c.ltp >= 0.5).length;
   if (liquidCount < 10) {
-    score -= 18;
     warnings.push(`Low option liquidity (${liquidCount} usable strikes).`);
   }
   if (hasHighEventRisk) {
-    score -= 10;
-    warnings.push(`High-impact event: ${activeEvents.map((e) => e.label).join(', ')} (naked short-vol disabled).`);
+    warnings.push(
+      `High-impact event: ${activeEvents.map((e) => e.label).join(', ')} — context label only; no family is disabled.`,
+    );
+  }
+  if (score === null) {
+    warnings.push('Opportunity score unavailable: IVP/PCR/trend inputs not captured.');
   }
 
   return {
@@ -178,7 +186,7 @@ export function scoreUnderlyingOpportunity(
     spot,
     expiry: exp,
     dteDays,
-    score: Math.round(clamp(score)),
+    score: score === null ? null : Math.round(clamp(score)),
     archetype,
     direction: bias.direction,
     ivp,
@@ -194,6 +202,11 @@ export function scoreUnderlyingOpportunity(
     eventFlags: activeEvents,
     hasHighEventRisk,
     hasConflict,
+    unavailableFactors,
+    caveats: [
+      'Archetype score is a heuristic fit label, not a probability and not a ranking gate.',
+      'PCR/Max Pain are open-interest calculations, not directional proof.',
+    ],
     updatedAt: market.lastUpdatedAt || nowMs,
   };
 }

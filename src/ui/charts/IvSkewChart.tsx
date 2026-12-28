@@ -85,5 +85,17 @@ export function IvSkewChart({ chain, spot, height = 200 }: IvSkewChartProps) {
     );
   }, [chain, spot ]);
 
-  return <div ref={ref} style={{ width: '100%', height }} />;
+  if (!chain) {
+    return (
+      <div role="img" aria-label={`IV skew by strike at spot ${Math.round(spot)}` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
+        No chart data yet.
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div ref={ref} role="img" aria-label={`IV skew by strike at spot ${Math.round(spot)}`} style={{ width: '100%', height }} />
+      <div className="dim" style={{ fontSize: 9.5 }}>{`IV skew by strike at spot ${Math.round(spot)}`}</div>
+    </div>
+  );
 }

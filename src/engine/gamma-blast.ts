@@ -19,7 +19,7 @@ export interface GexStrikePoint {
 export interface BlastFactor {
   name: string;
   weightPct: number;
-  score: number; // 0-100
+  score: number | null; // 0-100, null = unavailable (excluded, renormalized)
   detail: string;
 }
 
@@ -30,7 +30,7 @@ export interface SuggestedBlastPlay {
   legs: StrategyLeg[];
   estDebit: number;
   maxLoss: number | null;
-  targetMovePts: number;
+  targetMovePts: number | null;
 }
 
 export interface GammaBlastReport {
@@ -38,7 +38,7 @@ export interface GammaBlastReport {
   expiry: string;
   dteDays: number;
   spot: number;
-  blastScore: number; // 0-100 ensemble readiness/probability score
+  blastScore: number; // 0-100 heuristic readiness score (not a probability)
   confidenceTier: BlastConfidenceTier;
   dataMode: 'LIVE-SERIES' | 'SNAPSHOT-ONLY';
   phase: BlastPhase;
@@ -49,7 +49,7 @@ export interface GammaBlastReport {
   putWallStrike: number | null;
   triggerLevelUp: number | null;
   triggerLevelDown: number | null;
-  projectedMovePts: number;
+  projectedMovePts: number | null;
   straddleLtp: number | null;
   netGexTotal: number;
   factors: BlastFactor[];
@@ -68,7 +68,7 @@ export interface BlastSignalLogRow {
   direction: BlastDirection;
   blastScore: number;
   spotAtSignal: number;
-  projectedMovePts: number;
+  projectedMovePts: number | null;
   evaluated?: boolean;
   maxFavMovePts?: number;
   hit?: boolean; // true if subsequent spot moved >= 50% of projectedMovePts in signaled direction
@@ -148,7 +148,8 @@ export function predictGammaBlast(
 
   const dteDays = Math.max(0, computeDaysToExpiry(exp, nowMs, pricing.dayCountBasis));
   const tYears = Math.max(1e-4, computeYearsToExpiry(exp, nowMs, pricing.dayCountBasis));
-  const atmIv = Math.max(0.05, chain.atmIv ?? 0.14);
+  const atmIvAssumed = chain.atmIv == null;
+  const atmIv = Math.max(0.05, chain.atmIv ?? 0.14); // labelled assumed when used
 
   const strikes = Array.from(
     new Set([...Object.keys(chain.calls).map(Number), ...Object.keys(chain.puts).map(Number)]),
@@ -234,7 +235,7 @@ export function predictGammaBlast(
     (atmCe && atmPe ? atmCe.ltp + atmPe.ltp : null);
 
   // Factor 1: GEX Concentration & Flip Proximity (20%)
-  let gexScore = 35;
+  let gexScore: number | null = null;
   if (zeroGammaLevel !== null) {
     const distFlipPct = (Math.abs(spot - zeroGammaLevel) / spot) * 100;
     if (distFlipPct <= 0.25) gexScore = 95;
@@ -242,8 +243,7 @@ export function predictGammaBlast(
     else if (distFlipPct <= 1.2) gexScore = 58;
     else gexScore = 40;
   }
-  if (netGexTotal < 0) {
-    // Negative net GEX regime amplifies realized volatility / squeezes
+  if (gexScore !== null && netGexTotal < 0) {
     gexScore = clamp(gexScore + 12);
   }
 
@@ -264,14 +264,14 @@ export function predictGammaBlast(
     snapshots.length >= 3 &&
     snapshots[snapshots.length - 1].ts - snapshots[0].ts >= 10 * 60_000 &&
     nowMs - snapshots[snapshots.length - 1].ts <= 15 * 60_000;
-  let unwindScore = 40;
+  let unwindScore: number | null = null;
   let upSignal = 0;
   let downSignal = 0;
   let ceUnwindPct = 0;
   let peUnwindPct = 0;
   let pcrDelta = 0;
   let ivDeltaFromLow = 0;
-  let rangeCompressionScore = 45;
+  let rangeCompressionScore: number | null = null;
   let unwindDetail = 'Snapshot only — waiting for 5m/15m series';
 
   if (hasSeries) {
@@ -330,7 +330,7 @@ export function predictGammaBlast(
   // Factor 4: Wall Breakout Proximity (15%)
   const distCallPct = callWallStrike ? ((callWallStrike - spot) / spot) * 100 : 99;
   const distPutPct = putWallStrike ? ((spot - putWallStrike) / spot) * 100 : 99;
-  let wallScore = 25;
+  let wallScore: number | null = callWallStrike || putWallStrike ? 25 : null;
   if (distCallPct <= 0.15) {
     wallScore = 95;
     upSignal += 1.5;
@@ -346,21 +346,26 @@ export function predictGammaBlast(
   }
 
   // Factor 5: Volume/OI Ratio & IV Expansion Surge (10%)
-  let surgeScore = 30;
+  let surgeScore: number | null = sumCallOi > 0 || sumPutOi > 0 ? 30 : null;
   if (atmVolOiRatio >= 3.5) surgeScore = 90;
   else if (atmVolOiRatio >= 2.0) surgeScore = 72;
   else if (atmVolOiRatio >= 1.0) surgeScore = 54;
-  if (ivDeltaFromLow >= 0.8) surgeScore = clamp(surgeScore + 18);
-  else if (ivDeltaFromLow >= 0.3) surgeScore = clamp(surgeScore + 10);
+  if (surgeScore !== null && ivDeltaFromLow >= 0.8) surgeScore = clamp(surgeScore + 18);
+  else if (surgeScore !== null && ivDeltaFromLow >= 0.3) surgeScore = clamp(surgeScore + 10);
 
   // Weighted composite score before false-positive penalties
-  let rawScore =
-    gexScore * 0.2 +
-    dteCoilScore * 0.2 +
-    unwindScore * 0.25 +
-    wallScore * 0.15 +
-    surgeScore * 0.1 +
-    rangeCompressionScore * 0.1;
+  const factorParts: Array<{ score: number | null; weight: number }> = [
+    { score: gexScore, weight: 0.2 },
+    { score: dteCoilScore, weight: 0.2 },
+    { score: unwindScore, weight: 0.25 },
+    { score: wallScore, weight: 0.15 },
+    { score: surgeScore, weight: 0.1 },
+    { score: rangeCompressionScore, weight: 0.1 },
+  ];
+  const availableWeight = factorParts.reduce((sum, f) => sum + (f.score === null ? 0 : f.weight), 0);
+  let rawScore = availableWeight > 0
+    ? factorParts.reduce((sum, f) => sum + (f.score === null ? 0 : f.score * f.weight), 0) / availableWeight
+    : 0;
 
   // Anti-False-Positive Suppression Filters
   const suppressionNotes: string[] = [];
@@ -399,9 +404,18 @@ export function predictGammaBlast(
   const confidenceTier: BlastConfidenceTier =
     hasSeries && suppressionNotes.length === 0 ? 'HIGH' : hasSeries || blastScore >= 60 ? 'MEDIUM' : 'LOW';
 
-  const projectedMovePts = Math.round(
-    straddleLtp && straddleLtp > 0 ? straddleLtp * (phase.startsWith('TRIGGERED') ? 1.45 : 1.15) : spot * 0.009,
-  );
+  const projectedMovePts =
+    straddleLtp && straddleLtp > 0
+      ? Math.round(straddleLtp * (phase.startsWith('TRIGGERED') ? 1.45 : 1.15))
+      : null;
+  if (projectedMovePts === null) {
+    suppressionNotes.push('Projected move unavailable: no ATM straddle captured (not estimated from spot).');
+  }
+  if (atmIvAssumed) {
+    suppressionNotes.push('ATM IV unavailable: assumed IV used for gamma estimates and labelled.');
+  }
+  suppressionNotes.push('GEX assumes a dealer positioning sign convention; the true dealer book is not observed.');
+  suppressionNotes.push('Blast score is a heuristic readiness label, not a probability.');
 
   // Build auto-linked gamma play
   const step = strikes.length >= 2 ? strikes[1] - strikes[0] : 50;
@@ -483,7 +497,7 @@ export function predictGammaBlast(
     {
       name: 'GEX & Zero-Gamma Flip',
       weightPct: 20,
-      score: Math.round(gexScore),
+      score: gexScore === null ? null : Math.round(gexScore),
       detail: zeroGammaLevel ? `Flip ${zeroGammaLevel} • Net GEX ${netGexTotal >= 0 ? '+' : ''}${(netGexTotal / 1e7).toFixed(1)}Cr` : 'No flip in ±5%',
     },
     {
@@ -495,25 +509,25 @@ export function predictGammaBlast(
     {
       name: 'OI Unwinding Velocity',
       weightPct: 25,
-      score: Math.round(unwindScore),
+      score: unwindScore === null ? null : Math.round(unwindScore),
       detail: unwindDetail,
     },
     {
       name: 'Wall Breakout Proximity',
       weightPct: 15,
-      score: Math.round(wallScore),
+      score: wallScore === null ? null : Math.round(wallScore),
       detail: `CW ${callWallStrike ?? '—'} (${distCallPct.toFixed(2)}%) • PW ${putWallStrike ?? '—'} (${distPutPct.toFixed(2)}%)`,
     },
     {
       name: 'Vol/OI & IV Surge',
       weightPct: 10,
-      score: Math.round(surgeScore),
+      score: surgeScore === null ? null : Math.round(surgeScore),
       detail: `ATM Vol/OI ${atmVolOiRatio.toFixed(2)}x${ivDeltaFromLow > 0 ? ` • IV +${ivDeltaFromLow.toFixed(1)}%` : ''}`,
     },
     {
       name: 'Range Compression',
       weightPct: 10,
-      score: Math.round(rangeCompressionScore),
+      score: rangeCompressionScore === null ? null : Math.round(rangeCompressionScore),
       detail: hasSeries ? 'Measured from recent intraday snapshots' : 'Pending intraday snapshots',
     },
   ];
@@ -532,8 +546,8 @@ export function predictGammaBlast(
     peakGammaStrike,
     callWallStrike,
     putWallStrike,
-    triggerLevelUp: callWallStrike ?? (zeroGammaLevel && zeroGammaLevel > spot ? zeroGammaLevel : Math.round(spot * 1.004)),
-    triggerLevelDown: putWallStrike ?? (zeroGammaLevel && zeroGammaLevel < spot ? zeroGammaLevel : Math.round(spot * 0.996)),
+    triggerLevelUp: callWallStrike ?? (zeroGammaLevel && zeroGammaLevel > spot ? zeroGammaLevel : null),
+    triggerLevelDown: putWallStrike ?? (zeroGammaLevel && zeroGammaLevel < spot ? zeroGammaLevel : null),
     projectedMovePts,
     straddleLtp,
     netGexTotal,

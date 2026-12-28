@@ -2,12 +2,82 @@ import { useState } from 'react';
 import { Plus, Trash2, Upload, ArrowUpDown, ShieldPlus, CalendarArrowUp } from 'lucide-react';
 import { getActiveMarket, useAppStore } from '../../store/useAppStore';
 import { analyzeStrategy } from '../../engine/payoff';
-import { addProtectiveWing, rollLegNextExpiry, rollLegStrike, simulateRoll, type RollComparison } from '../../engine/roll-simulator';
 import { parseStrategyJson } from '../../exports/json-export';
 import { PayoffChart } from '../charts/PayoffChart';
 import type { ActionSide, OptionType } from '../../types/market';
-import type { StrategyLeg } from '../../types/strategy';
+import type { StrategyAnalytics, StrategyLeg } from '../../types/strategy';
 import { fmtInr } from '../utils/format';
+
+interface AdjustmentPreview {
+  actionLabel: string;
+  adjustedLegs: StrategyLeg[];
+  adjusted: StrategyAnalytics;
+  premiumShift: number;
+  deltaShift: number;
+  thetaShift: number;
+  vegaShift: number;
+  marginShift: number;
+  popShift: number;
+}
+
+type MarketState = ReturnType<typeof getActiveMarket>;
+
+function legFromContract(market: NonNullable<MarketState>, expiry: string, strike: number, type: OptionType, action: ActionSide, lots: number): StrategyLeg | null {
+  const chain = market.chains[expiry];
+  const c = type === 'CE' ? chain?.calls[strike] : chain?.puts[strike];
+  if (!chain || !c || !(c.lotSize > 0) || (c.iv ?? chain.atmIv) == null) return null;
+  return {
+    id: `${c.expiry}-${c.strike}-${c.optionType}-${action}-${Date.now()}`,
+    underlying: c.underlying, expiry: c.expiry, expiryLabel: c.expiryLabel,
+    strike: c.strike, optionType: c.optionType, action, lots, lotSize: c.lotSize,
+    entryPrice: c.ltp, currentLtp: c.ltp, iv: (c.iv ?? chain.atmIv) as number, ivSource: c.iv != null ? 'MARKET' : 'ASSUMED',
+    forwardPrice: chain.futurePrice || market.spotPrice?.value || c.strike,
+    tradingsymbol: c.tradingsymbol, oi: c.oi, volume: c.volume,
+    isLiquid: c.isLiquid, warnings: c.liquidityWarnings,
+  };
+}
+
+function adjustLegStrike(legs: StrategyLeg[], id: string, steps: number, market: NonNullable<MarketState>) {
+  const leg = legs.find((l) => l.id === id);
+  if (!leg) return null;
+  const chain = market.chains[leg.expiry];
+  if (!chain) return null;
+  const strikes = Array.from(new Set([...Object.keys(chain.calls).map(Number), ...Object.keys(chain.puts).map(Number)])).sort((a,b)=>a-b);
+  const idx = strikes.indexOf(leg.strike);
+  const nextStrike = strikes[idx + steps];
+  if (nextStrike === undefined) return null;
+  const next = legFromContract(market, leg.expiry, nextStrike, leg.optionType, leg.action, leg.lots);
+  if (!next) return null;
+  return { nextLegs: legs.map((l) => l.id === id ? { ...next, id: l.id } : l), label: `Move ${leg.strike}${leg.optionType} to ${nextStrike}${leg.optionType} (manual what-if)` };
+}
+
+function adjustLegNextExpiry(legs: StrategyLeg[], id: string, market: NonNullable<MarketState>) {
+  const leg = legs.find((l) => l.id === id);
+  if (!leg) return null;
+  const expiries = Object.keys(market.chains).sort();
+  const nextExpiry = expiries[expiries.indexOf(leg.expiry) + 1];
+  if (!nextExpiry) return null;
+  const chain = market.chains[nextExpiry];
+  const strikes = Array.from(new Set([...Object.keys(chain.calls).map(Number), ...Object.keys(chain.puts).map(Number)])).sort((a,b)=>a-b);
+  const nearest = strikes.reduce((best, k) => Math.abs(k-leg.strike) < Math.abs(best-leg.strike) ? k : best, strikes[0]);
+  const next = legFromContract(market, nextExpiry, nearest, leg.optionType, leg.action, leg.lots);
+  if (!next) return null;
+  return { nextLegs: legs.map((l) => l.id === id ? { ...next, id: l.id } : l), label: `Move ${leg.strike}${leg.optionType} to ${nextExpiry} ${nearest}${leg.optionType} (manual what-if)` };
+}
+
+function addWing(legs: StrategyLeg[], id: string, steps: number, market: NonNullable<MarketState>) {
+  const leg = legs.find((l) => l.id === id);
+  if (!leg || leg.action !== 'SELL') return null;
+  const chain = market.chains[leg.expiry];
+  if (!chain) return null;
+  const strikes = Array.from(new Set([...Object.keys(chain.calls).map(Number), ...Object.keys(chain.puts).map(Number)])).sort((a,b)=>a-b);
+  const idx = strikes.indexOf(leg.strike);
+  const wingStrike = strikes[idx + (leg.optionType === 'CE' ? steps : -steps)];
+  if (wingStrike === undefined) return null;
+  const wing = legFromContract(market, leg.expiry, wingStrike, leg.optionType, 'BUY', leg.lots);
+  if (!wing) return null;
+  return { nextLegs: [...legs, wing], label: `Add bought ${wingStrike}${leg.optionType} wing (manual what-if)` };
+}
 
 export function BuilderView() {
   const hub = useAppStore((s) => s.hub);
@@ -23,12 +93,12 @@ export function BuilderView() {
   const [newStrike, setNewStrike] = useState<number>(0);
   const [newType, setNewType] = useState<OptionType>('CE');
   const [newAction, setNewAction] = useState<ActionSide>('SELL');
-  const [rollPreview, setRollPreview] = useState<RollComparison | null>(null);
+  const [rollPreview, setRollPreview] = useState<AdjustmentPreview | null>(null);
 
   if (!market || expiries.length === 0) {
     return (
       <div className="card empty-state">
-        Load an Option Chain tab first to build or simulate leg rolls.
+        Load an Option Chain tab first to build a strategy or preview a manual leg adjustment.
       </div>
     );
   }
@@ -52,8 +122,8 @@ export function BuilderView() {
 
   const handleAddLeg = () => {
     const c = newType === 'CE' ? chain.calls[activeStrike] : chain.puts[activeStrike];
-    if (!c) {
-      setToast('Selected strike not available.');
+    if (!c || (c.iv ?? chain.atmIv) == null || !(c.lotSize > 0)) {
+      setToast('Selected strike unavailable (missing IV or lot size; not guessed).');
       return;
     }
     const leg: StrategyLeg = {
@@ -68,7 +138,7 @@ export function BuilderView() {
       lotSize: c.lotSize,
       entryPrice: c.ltp,
       currentLtp: c.ltp,
-      iv: c.iv ?? chain.atmIv ?? 0.14,
+      iv: (c.iv ?? chain.atmIv) as number, ivSource: c.iv != null ? 'MARKET' : 'ASSUMED',
       forwardPrice: chain.futurePrice || spotRef,
       tradingsymbol: c.tradingsymbol,
       oi: c.oi,
@@ -94,13 +164,24 @@ export function BuilderView() {
   };
 
   const previewAdjustment = (res: { nextLegs: StrategyLeg[]; label: string } | null) => {
-    if (!res) {
-      setToast('Adjustment not available (missing adjacent strike/expiry).');
+    if (!res || !analytics) {
+      setToast('Adjustment not available (missing adjacent strike/expiry or current analytics).');
       return;
     }
-    setRollPreview(
-      simulateRoll(builderLegs, res.nextLegs, res.label, market, settings.pricing, settings.charges, settings.margin),
-    );
+    const adjusted = analyzeStrategy(res.nextLegs, spotRef, fwdRef, market.isIndex, settings.pricing, settings.charges, settings.margin, {
+      atmIvOverride: chain.atmIv,
+    });
+    setRollPreview({
+      actionLabel: res.label,
+      adjustedLegs: res.nextLegs,
+      adjusted,
+      premiumShift: adjusted.netPremium - analytics.netPremium,
+      deltaShift: adjusted.netGreeks.delta - analytics.netGreeks.delta,
+      thetaShift: adjusted.netGreeks.theta - analytics.netGreeks.theta,
+      vegaShift: adjusted.netGreeks.vega - analytics.netGreeks.vega,
+      marginShift: (adjusted.margin.estimated ?? 0) - (analytics.margin.estimated ?? 0),
+      popShift: adjusted.popPct - analytics.popPct,
+    });
   };
 
   return (
@@ -126,23 +207,23 @@ export function BuilderView() {
 
         <div className="grid-3" style={{ marginBottom: 6 }}>
           <div className="field">
-            <label>Expiry</label>
-            <select value={activeExp} onChange={(e) => setNewExp(e.target.value)}>
+            <label htmlFor="builder-expiry">Expiry</label>
+            <select id="builder-expiry" value={activeExp} onChange={(e) => setNewExp(e.target.value)}>
               {expiries.map((e) => (
                 <option key={e} value={e}>{market.chains[e].expiryLabel ?? e}</option>
               ))}
             </select>
           </div>
           <div className="field">
-            <label>Strike</label>
-            <select value={activeStrike} onChange={(e) => setNewStrike(Number(e.target.value))}>
+            <label htmlFor="builder-strike">Strike</label>
+            <select id="builder-strike" value={activeStrike} onChange={(e) => setNewStrike(Number(e.target.value))}>
               {strikes.map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
             </select>
           </div>
           <div className="field">
-            <label>Type / Side</label>
+            <label htmlFor="builder-type-side">Type / Side</label>
             <div style={{ display: 'flex', gap: 3 }}>
               <select value={newType} onChange={(e) => setNewType(e.target.value as OptionType)} style={{ flex: 1 }}>
                 <option value="CE">CE</option>
@@ -165,7 +246,7 @@ export function BuilderView() {
 
       {builderLegs.length > 0 && (
         <div className="card">
-          <div className="card-title"><span>Legs & Roll Simulator</span></div>
+          <div className="card-title"><span>Legs & Manual Adjustment Preview</span></div>
           <table className="table mono">
             <thead>
               <tr>
@@ -173,7 +254,7 @@ export function BuilderView() {
                 <th>Leg</th>
                 <th>Lots</th>
                 <th>Entry</th>
-                <th>Roll / Adj</th>
+                <th>Adjust</th>
                 <th />
               </tr>
             </thead>
@@ -201,23 +282,23 @@ export function BuilderView() {
                     <div style={{ display: 'flex', gap: 2 }}>
                       <button
                         className="btn btn-xs"
-                        title="Roll strike up"
-                        onClick={() => previewAdjustment(rollLegStrike(builderLegs, l.id, 1, market))}
+                        title="Preview strike one step up"
+                        onClick={() => previewAdjustment(adjustLegStrike(builderLegs, l.id, 1, market))}
                       >
                         <ArrowUpDown size={10} />+1
                       </button>
                       <button
                         className="btn btn-xs"
-                        title="Roll strike down"
-                        onClick={() => previewAdjustment(rollLegStrike(builderLegs, l.id, -1, market))}
+                        title="Preview strike one step down"
+                        onClick={() => previewAdjustment(adjustLegStrike(builderLegs, l.id, -1, market))}
                       >
                         -1
                       </button>
                       {expiries.length > 1 && (
                         <button
                           className="btn btn-xs"
-                          title="Roll out to next expiry"
-                          onClick={() => previewAdjustment(rollLegNextExpiry(builderLegs, l.id, market))}
+                          title="Preview next expiry"
+                          onClick={() => previewAdjustment(adjustLegNextExpiry(builderLegs, l.id, market))}
                         >
                           <CalendarArrowUp size={10} />
                         </button>
@@ -226,7 +307,7 @@ export function BuilderView() {
                         <button
                           className="btn btn-xs"
                           title="Add protective wing (+2 strikes OTM)"
-                          onClick={() => previewAdjustment(addProtectiveWing(builderLegs, l.id, 2, market))}
+                          onClick={() => previewAdjustment(addWing(builderLegs, l.id, 2, market))}
                         >
                           <ShieldPlus size={10} />
                         </button>
@@ -270,7 +351,7 @@ export function BuilderView() {
             </div>
           </div>
           <div className="grid-3 mono" style={{ fontSize: 10 }}>
-            <div>Cashflow: <strong className={rollPreview.rollCashflow >= 0 ? 'pos' : 'neg'}>{fmtInr(rollPreview.rollCashflow, true)}</strong></div>
+            <div>Premium Δ: <strong>{fmtInr(rollPreview.premiumShift, true)}</strong></div>
             <div>Δ Shift: <strong>{rollPreview.deltaShift >= 0 ? '+' : ''}{rollPreview.deltaShift.toFixed(1)}</strong></div>
             <div>Θ Shift: <strong>{rollPreview.thetaShift >= 0 ? '+' : ''}{rollPreview.thetaShift.toFixed(0)}/d</strong></div>
             <div>ν Shift: <strong>{rollPreview.vegaShift >= 0 ? '+' : ''}{rollPreview.vegaShift.toFixed(0)}</strong></div>
@@ -285,7 +366,7 @@ export function BuilderView() {
           <div className="card-title">
             <span>Live Payoff & Adjustment Overlay</span>
             <span className="mono" style={{ fontSize: 10 }}>
-              POP {analytics.popPct.toFixed(1)}% • Margin {fmtInr(analytics.margin.estimated)}
+              POP {analytics.popPct.toFixed(1)}% • Margin {analytics.margin.estimated === null ? 'unavailable' : fmtInr(analytics.margin.estimated)}
             </span>
           </div>
           <PayoffChart

@@ -72,7 +72,7 @@ describe('Bundle C — mispricing', () => {
     expect(noSnap.notes.join(' ')).toMatch(/RV unavailable/);
   });
 
-  it('event playbook: HIGH event blocks naked short vol, crush labelled heuristic', () => {
+  it('event playbook: HIGH event is a label, crush labelled heuristic', () => {
     const m = mkMarket('NIFTY', 25300, 0.18);
     const pb = eventPlaybook(m, [
       { id: '1', symbol: 'ALL', label: 'RBI MPC', dateIso: '2026-12-29', severity: 'HIGH', skipNakedShortVol: true },
@@ -80,7 +80,7 @@ describe('Bundle C — mispricing', () => {
     expect(pb.activeEvents).toHaveLength(1);
     expect(pb.straddlePct).toBeGreaterThan(0);
     expect(pb.expectedMovePct).toBeGreaterThan(0);
-    expect(pb.suggestion).toMatch(/no naked short vol/);
+    expect(pb.suggestion).toMatch(/no family is excluded/);
     expect(pb.suggestion).toMatch(/heuristic/);
     const none = eventPlaybook(m, [], NOW);
     expect(none.suggestion).toMatch(/user-maintained/);
@@ -102,17 +102,18 @@ describe('Bundle C — mispricing', () => {
 });
 
 describe('Bundle C — regime, replay, 0DTE', () => {
-  it('trend up blocks neutral short vol; range allows condor', () => {
+  it('trend/range regimes grade fit and never block families', () => {
     const m = mkMarket('NIFTY', 25300, 0.14);
     const up = classifyRegime(m, snaps('NIFTY', 24800, 0.1, 20));
-    expect(up.regime).toBe('TREND_UP');
-    expect(up.blockedFamilies).toContain('iron_condor');
+    expect(['bullish', 'strong bullish']).toContain(up.regime);
+    expect(up.blockedFamilies).toEqual([]);
+    expect(up.familyFitScores.long_call ?? 0).toBeGreaterThan(up.familyFitScores.iron_condor ?? 0);
     const range = classifyRegime(
       { ...m, spotChangePct: { value: 0.05, source: 'API', updatedAt: NOW } },
       snaps('NIFTY', 25300, 0, 20),
     );
-    expect(range.regime).toBe('RANGE');
-    expect(range.allowedFamilies).toContain('iron_condor');
+    expect(['range-bound', 'neutral']).toContain(range.regime);
+    expect(range.preferredFamilies).toContain('iron_condor');
   });
 
   it('replay walk-forward with honest summary-only note', () => {
@@ -122,18 +123,15 @@ describe('Bundle C — regime, replay, 0DTE', () => {
     expect(note).toMatch(/not full historical chains/);
   });
 
-  it('0DTE gates: expiry day window, cut-off, non-expiry idle', () => {
+  it('expiry-day context: no entry gate, no fabricated pin probability', () => {
     const expiryDay = mkMarket('NIFTY', 25300, 0.14, '2026-12-25');
     const morningIst = Date.UTC(2026, 11, 25, 5, 0, 0); // 10:30 IST
     const open = zeroDteReport(expiryDay, morningIst);
     expect(open.isExpiryDay).toBe(true);
-    expect(open.entryAllowed).toBe(true);
     expect(open.pinStrike).not.toBeNull();
-    const late = zeroDteReport(expiryDay, Date.UTC(2026, 11, 25, 9, 30, 0)); // 15:00 IST
-    expect(late.entryAllowed).toBe(false);
-    expect(late.gateReason).toMatch(/cut-off/);
+    expect(open.pinProbabilityPct).toBeNull();
     const notExpiry = zeroDteReport(mkMarket('NIFTY', 25300, 0.14, EXP), morningIst);
-    expect(notExpiry.entryAllowed).toBe(false);
-    expect(notExpiry.gateReason).toMatch(/idle/);
+    expect(notExpiry.isExpiryDay).toBe(false);
+    expect(notExpiry.note).toMatch(/no entry window/);
   });
 });

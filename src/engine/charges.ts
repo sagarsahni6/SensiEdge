@@ -74,7 +74,11 @@ export function calculateStrategyCharges(
     }
   });
 
-  const orderCount = legs.length;
+  // Brokerage is per executed order: legs on the same contract and side
+  // (e.g. the 2-lot body of a butterfly) are one order, not two.
+  const orderCount = new Set(
+    legs.map((l) => `${l.underlying}|${l.expiry}|${l.strike}|${l.optionType}|${l.action}`),
+  ).size;
   // Exercise STT estimate: intrinsic value of long legs ITM at current spot
   // (exact amount depends on settlement spot; this wires the toggle to a
   // real, labelled estimate instead of dead wiring).
@@ -106,5 +110,9 @@ export function calculateStrategyCharges(
     ...active,
     entryOnlyTotal: entry.total,
     roundTripTotal,
+    orderCount,
+    exitBasis: exitPrices
+      ? 'Exit turnover from provided exit prices.'
+      : 'Exit turnover approximated at entry prices; actual exit premium is unknown, so exit STT/turnover charges are estimates.',
   };
 }

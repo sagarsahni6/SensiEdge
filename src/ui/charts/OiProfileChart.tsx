@@ -86,5 +86,17 @@ export function OiProfileChart({ data, spot, mode = 'oi', height = 220 }: OiProf
     );
   }, [data, spot, mode ]);
 
-  return <div ref={ref} style={{ width: '100%', height }} />;
+  if (data.length === 0) {
+    return (
+      <div role="img" aria-label={`Open interest ${mode === 'oi' ? 'profile' : 'change'} by strike at spot ${Math.round(spot)}` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
+        No chart data yet.
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div ref={ref} role="img" aria-label={`Open interest ${mode === 'oi' ? 'profile' : 'change'} by strike at spot ${Math.round(spot)}`} style={{ width: '100%', height }} />
+      <div className="dim" style={{ fontSize: 9.5 }}>{`Open interest ${mode === 'oi' ? 'profile' : 'change'} by strike at spot ${Math.round(spot)}`}</div>
+    </div>
+  );
 }

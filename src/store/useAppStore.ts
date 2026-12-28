@@ -6,27 +6,66 @@ import type {
   UnderlyingMarketState,
 } from '../types/market';
 import type {
-  ExtensionSettings,
+  AutoOpenSettings,
+  ChargesConfig,
   GeneratorFilters,
+  MarginConfig,
   MarketBiasReport,
+  PricingConfig,
   RankedStrategy,
   StrategyLeg,
 } from '../types/strategy';
 import { DEFAULT_CHARGES_CONFIG } from '../engine/charges';
 import { DEFAULT_MARGIN_CONFIG } from '../engine/margin';
-import { DEFAULT_FREEZE_QTY_MAP } from '../engine/order-slice';
 import { DEFAULT_PRICING_CONFIG } from '../engine/payoff';
-import { DEFAULT_SIZING_CONFIG, type SizingConfig } from '../engine/position-sizer';
 import { BUILTIN_PLAYBOOKS, applyPlaybook, type StrategyPlaybook } from '../engine/playbooks';
 import { DEFAULT_WATCHLIST_CONFIG, type EventRiskFlag, type WatchlistConfig } from '../engine/watchlist';
 import { STRATEGY_FAMILIES } from '../engine/templates';
 import { generateRankedStrategies } from '../engine/generator';
 import { normalizeAutoOpenSettings, type AutoOpenStatus } from '../engine/auto-open';
-import { DEFAULT_PROFIT_SETTINGS } from '../types/strategy';
+import {
+  DEFAULT_OPPORTUNITY_FILTERS,
+  DEFAULT_SCORE_WEIGHTS,
+  normalizeWeights,
+  toggleCompareSelection,
+  type OpportunityFilters,
+  type OpportunityRow,
+  type SavedOpportunity,
+  type ScannerStatus,
+  type ScoreWeights,
+} from '../ui/utils/opportunities';
 
-export type ActiveTab = 'auto' | 'blast' | 'universe' | 'scan' | 'detail' | 'compare' | 'solver' | 'chain' | 'builder' | 'matrix' | 'trends' | 'journal' | 'exit' | 'edge' | 'backtest' | 'settings';
+/**
+ * Decision-support store. There is deliberately no capital, sizing,
+ * risk-limit, or execution state here: maximum loss is display-only and
+ * undefined risk is labelled, never used to exclude a recommendation.
+ */
 
-export const DEFAULT_FILTERS: GeneratorFilters = {
+export type ActiveTab =
+  | 'dashboard' | 'auto' | 'blast' | 'edge' | 'scan' | 'detail' | 'compare'
+  | 'chain' | 'builder' | 'matrix' | 'trends' | 'journal' | 'backtest' | 'settings';
+
+/** Map legacy tab ids (removed views / renamed dashboard) to live tabs. */
+export function normalizeActiveTab(tab: string): ActiveTab {
+  switch (tab) {
+    case 'dashboard':
+    case 'universe':
+      return 'dashboard';
+    case 'auto': case 'blast': case 'edge': case 'scan': case 'detail':
+    case 'compare': case 'chain': case 'builder': case 'matrix':
+    case 'trends': case 'journal': case 'backtest': case 'settings':
+      return tab;
+    default:
+      return 'dashboard';
+  }
+}
+
+/** Generator filters with the balanced weights contract. */
+export type UiFilters = Omit<GeneratorFilters, 'weights' | 'maxLossCap' | 'maxMarginCap'> & {
+  weights: ScoreWeights;
+};
+
+export const DEFAULT_FILTERS: UiFilters = {
   mode: 'auto',
   manualDirection: 'NEUTRAL',
   targetPriceLow: null,
@@ -36,11 +75,9 @@ export const DEFAULT_FILTERS: GeneratorFilters = {
   enabledFamilies: STRATEGY_FAMILIES.filter((f) => f.defaultSelected).map((f) => f.id),
   primaryExpiry: null,
   secondaryExpiry: null,
-  minLegs: 2,
+  minLegs: 1,
   maxLegs: 6,
   lots: 1,
-  maxLossCap: null,
-  maxMarginCap: null,
   minPopPct: 0,
   minRiskReward: 0,
   enforceLiquidity: true,
@@ -52,24 +89,272 @@ export const DEFAULT_FILTERS: GeneratorFilters = {
   maxSpreadPct: 20,
   maxQuoteAgeSec: 120,
   freshnessMaxAgeSec: 30,
-  weights: {
-    pop: 25,
-    romEv: 25,
-    oiSafety: 20,
-    greeksQuality: 15,
-    liquidityCost: 15,
-  },
+  weights: { ...DEFAULT_SCORE_WEIGHTS },
 };
 
-export const DEFAULT_SETTINGS: ExtensionSettings = {
-  profit: { ...DEFAULT_PROFIT_SETTINGS, autoOpen: { ...DEFAULT_PROFIT_SETTINGS.autoOpen } },
+export type UiAutoOpenSettings = Omit<AutoOpenSettings, 'positions'>;
+
+export interface NotificationPrefs {
+  staleFeed: boolean;
+  wallBreak: boolean;
+  ivSpike: boolean;
+  scanner: boolean;
+  opportunity: boolean;
+}
+
+export const DEFAULT_NOTIFICATION_PREFS: NotificationPrefs = {
+  staleFeed: true, wallBreak: true, ivSpike: true, scanner: false, opportunity: false,
+};
+
+export interface UiProfitSettings {
+  autoOpen: UiAutoOpenSettings;
+  freshnessMaxAgeSec: number;
+  maxSpreadPct: number;
+  maxQuoteAgeSec: number;
+  /** Master notification switch only — never gates recommendations. */
+  alertsEnabled: boolean;
+  notifications: NotificationPrefs;
+  dockCollapsed: boolean;
+  dockCorner: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
+}
+
+export interface UiSettings {
+  profit: UiProfitSettings;
+  pricing: PricingConfig;
+  charges: ChargesConfig;
+  margin: MarginConfig;
+  throttleMs: number;
+  autoRefreshSec: 0 | 15 | 30;
+}
+
+export const DEFAULT_SETTINGS: UiSettings = {
+  profit: {
+    autoOpen: { mode: 'when-needed', optionChain: true, liveCharts: true, openInterest: true, pinTabs: false },
+    freshnessMaxAgeSec: 30,
+    maxSpreadPct: 20,
+    maxQuoteAgeSec: 120,
+    alertsEnabled: true,
+    notifications: { ...DEFAULT_NOTIFICATION_PREFS },
+    dockCollapsed: false,
+    dockCorner: 'bottom-right',
+  },
   pricing: DEFAULT_PRICING_CONFIG,
   charges: DEFAULT_CHARGES_CONFIG,
   margin: DEFAULT_MARGIN_CONFIG,
-  freezeQtyMap: DEFAULT_FREEZE_QTY_MAP,
   throttleMs: 1000,
   autoRefreshSec: 0,
 };
+
+export interface ScannerConfig {
+  poolSize: number; // 8-12
+  intervalSec: number;
+  scope: 'all' | 'indices';
+}
+
+export const DEFAULT_SCANNER_CONFIG: ScannerConfig = { poolSize: 8, intervalSec: 60, scope: 'all' };
+
+export interface NotificationLogEntry {
+  id: string;
+  ts: number;
+  type: keyof NotificationPrefs | 'info';
+  title: string;
+  message: string;
+}
+
+export const STORAGE_VERSION = 2;
+export const STORAGE_V2_KEY = 'sensiedge_ui_v2';
+const LEGACY_SETTINGS_KEY = 'sensiedge_settings_v1';
+const LEGACY_PREFS_KEY = 'sensiedge_v3_prefs_v1';
+const LEGACY_PAUSED_KEY = 'sensiedge-alerts-paused';
+
+export interface PersistedUiState {
+  version: number;
+  settings: UiSettings;
+  filters: UiFilters;
+  watchlist: WatchlistConfig;
+  customPlaybooks: StrategyPlaybook[];
+  opportunityFilters: OpportunityFilters;
+  scannerConfig: ScannerConfig;
+  savedOpportunities: SavedOpportunity[];
+  compareIds: string[];
+  firstRunDismissed: boolean;
+  notificationLog: NotificationLogEntry[];
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function pickAutoOpen(raw: unknown): UiAutoOpenSettings {
+  const n = normalizeAutoOpenSettings(raw);
+  return {
+    mode: n.mode,
+    optionChain: n.optionChain,
+    liveCharts: n.liveCharts,
+    openInterest: n.openInterest,
+    pinTabs: n.pinTabs,
+  };
+}
+
+function sanitizeSettings(raw: unknown): UiSettings {
+  const s = isRecord(raw) ? raw : {};
+  const profit = isRecord(s.profit) ? s.profit : {};
+  const notifications = isRecord(profit.notifications) ? profit.notifications : {};
+  const num = (v: unknown, fallback: number) => (typeof v === 'number' && Number.isFinite(v) ? v : fallback);
+  const bool = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
+  // Allowlist construction: legacy risk/sizing/execution keys in older
+  // persisted settings are dropped here, not carried forward.
+  return {
+    profit: {
+      autoOpen: pickAutoOpen(profit.autoOpen),
+      freshnessMaxAgeSec: num(profit.freshnessMaxAgeSec, DEFAULT_SETTINGS.profit.freshnessMaxAgeSec),
+      maxSpreadPct: num(profit.maxSpreadPct, DEFAULT_SETTINGS.profit.maxSpreadPct),
+      maxQuoteAgeSec: num(profit.maxQuoteAgeSec, DEFAULT_SETTINGS.profit.maxQuoteAgeSec),
+      alertsEnabled: bool(profit.alertsEnabled, true),
+      notifications: {
+        staleFeed: bool(notifications.staleFeed, DEFAULT_NOTIFICATION_PREFS.staleFeed),
+        wallBreak: bool(notifications.wallBreak, DEFAULT_NOTIFICATION_PREFS.wallBreak),
+        ivSpike: bool(notifications.ivSpike, DEFAULT_NOTIFICATION_PREFS.ivSpike),
+        scanner: bool(notifications.scanner, DEFAULT_NOTIFICATION_PREFS.scanner),
+        opportunity: bool(notifications.opportunity, DEFAULT_NOTIFICATION_PREFS.opportunity),
+      },
+      dockCollapsed: bool(profit.dockCollapsed, false),
+      dockCorner:
+        profit.dockCorner === 'bottom-left' || profit.dockCorner === 'top-right' || profit.dockCorner === 'top-left'
+          ? profit.dockCorner
+          : 'bottom-right',
+    },
+    pricing: { ...DEFAULT_SETTINGS.pricing, ...(isRecord(s.pricing) ? s.pricing : {}) } as PricingConfig,
+    charges: { ...DEFAULT_SETTINGS.charges, ...(isRecord(s.charges) ? s.charges : {}) } as ChargesConfig,
+    margin: { ...DEFAULT_SETTINGS.margin, ...(isRecord(s.margin) ? s.margin : {}) } as MarginConfig,
+    throttleMs: num(s.throttleMs, DEFAULT_SETTINGS.throttleMs),
+    autoRefreshSec: s.autoRefreshSec === 15 || s.autoRefreshSec === 30 ? s.autoRefreshSec : 0,
+  };
+}
+
+function sanitizeFilters(raw: unknown): UiFilters {
+  const f = isRecord(raw) ? raw : {};
+  const m = { ...DEFAULT_FILTERS, ...f } as UiFilters;
+  return {
+    mode: m.mode === 'manual' ? 'manual' : 'auto',
+    manualDirection: m.manualDirection ?? 'NEUTRAL',
+    targetPriceLow: typeof m.targetPriceLow === 'number' ? m.targetPriceLow : null,
+    targetPriceHigh: typeof m.targetPriceHigh === 'number' ? m.targetPriceHigh : null,
+    targetDateIso: typeof m.targetDateIso === 'string' ? m.targetDateIso : null,
+    targetIvShiftPts: typeof m.targetIvShiftPts === 'number' ? m.targetIvShiftPts : 0,
+    enabledFamilies:
+      Array.isArray(m.enabledFamilies) && m.enabledFamilies.length > 0
+        ? m.enabledFamilies
+        : DEFAULT_FILTERS.enabledFamilies,
+    primaryExpiry: typeof m.primaryExpiry === 'string' ? m.primaryExpiry : null,
+    secondaryExpiry: typeof m.secondaryExpiry === 'string' ? m.secondaryExpiry : null,
+    minLegs: 1,
+    maxLegs: typeof m.maxLegs === 'number' ? Math.max(1, Math.min(6, m.maxLegs)) : 6,
+    lots: 1,
+    minPopPct: typeof m.minPopPct === 'number' ? m.minPopPct : 0,
+    minRiskReward: typeof m.minRiskReward === 'number' ? m.minRiskReward : 0,
+    enforceLiquidity: m.enforceLiquidity !== false,
+    skipBlockedStrikes: m.skipBlockedStrikes !== false,
+    minLtp: typeof m.minLtp === 'number' ? m.minLtp : 0.5,
+    minOi: typeof m.minOi === 'number' ? m.minOi : 0,
+    minVolume: typeof m.minVolume === 'number' ? m.minVolume : 0,
+    maxResults: typeof m.maxResults === 'number' ? m.maxResults : 24,
+    maxSpreadPct: typeof m.maxSpreadPct === 'number' ? m.maxSpreadPct : 20,
+    maxQuoteAgeSec: typeof m.maxQuoteAgeSec === 'number' ? m.maxQuoteAgeSec : 120,
+    freshnessMaxAgeSec: typeof m.freshnessMaxAgeSec === 'number' ? m.freshnessMaxAgeSec : 30,
+    weights: normalizeWeights(isRecord(f.weights) ? (f.weights as Partial<ScoreWeights>) : DEFAULT_SCORE_WEIGHTS),
+  };
+}
+
+function sanitizeWatchlist(raw: unknown): WatchlistConfig {
+  const w = isRecord(raw) ? raw : {};
+  const list = (v: unknown, fallback: string[]) =>
+    Array.isArray(v) && v.length > 0
+      ? [...new Set(v.map((x) => String(x).trim().toUpperCase()).filter(Boolean))]
+      : fallback;
+  return {
+    indices: list(w.indices, DEFAULT_WATCHLIST_CONFIG.indices),
+    stocks: list(w.stocks, DEFAULT_WATCHLIST_CONFIG.stocks),
+    eventFlags: Array.isArray(w.eventFlags) ? (w.eventFlags as EventRiskFlag[]) : [],
+  };
+}
+
+export function sanitizeScannerConfig(raw: unknown): ScannerConfig {
+  const c = isRecord(raw) ? raw : {};
+  const pool = typeof c.poolSize === 'number' && Number.isFinite(c.poolSize) ? Math.round(c.poolSize) : 8;
+  const interval = typeof c.intervalSec === 'number' && Number.isFinite(c.intervalSec) ? Math.round(c.intervalSec) : 60;
+  return {
+    poolSize: Math.max(8, Math.min(12, pool)),
+    intervalSec: Math.max(15, Math.min(600, interval)),
+    scope: c.scope === 'indices' ? 'indices' : 'all',
+  };
+}
+
+/**
+ * Versioned migration. Reads the v2 blob when present; otherwise builds
+ * v2 from legacy settings/prefs through allowlists so removed
+ * risk/sizing/execution keys never survive into the new persisted shape.
+ */
+export function migratePersistedState(input: {
+  v2?: unknown;
+  legacySettings?: unknown;
+  legacyPrefs?: unknown;
+}): PersistedUiState {
+  if (isRecord(input.v2) && input.v2.version === STORAGE_VERSION) {
+    const v = input.v2;
+    return {
+      version: STORAGE_VERSION,
+      settings: sanitizeSettings(v.settings),
+      filters: sanitizeFilters(v.filters),
+      watchlist: sanitizeWatchlist(v.watchlist),
+      customPlaybooks: Array.isArray(v.customPlaybooks) ? (v.customPlaybooks as StrategyPlaybook[]) : [],
+      opportunityFilters: {
+        ...DEFAULT_OPPORTUNITY_FILTERS,
+        ...(isRecord(v.opportunityFilters) ? v.opportunityFilters : {}),
+      },
+      scannerConfig: sanitizeScannerConfig(v.scannerConfig),
+      savedOpportunities: Array.isArray(v.savedOpportunities) ? (v.savedOpportunities as SavedOpportunity[]) : [],
+      compareIds: Array.isArray(v.compareIds)
+        ? v.compareIds.filter((x): x is string => typeof x === 'string').slice(0, 4)
+        : [],
+      firstRunDismissed: v.firstRunDismissed === true,
+      notificationLog: Array.isArray(v.notificationLog)
+        ? (v.notificationLog as NotificationLogEntry[]).slice(0, 50)
+        : [],
+    };
+  }
+  const prefs = isRecord(input.legacyPrefs) ? input.legacyPrefs : {};
+  return {
+    version: STORAGE_VERSION,
+    settings: sanitizeSettings(input.legacySettings),
+    filters: sanitizeFilters(undefined),
+    watchlist: sanitizeWatchlist(prefs.watchlist),
+    customPlaybooks: Array.isArray(prefs.customPlaybooks) ? (prefs.customPlaybooks as StrategyPlaybook[]) : [],
+    opportunityFilters: { ...DEFAULT_OPPORTUNITY_FILTERS },
+    scannerConfig: { ...DEFAULT_SCANNER_CONFIG },
+    savedOpportunities: [],
+    compareIds: [],
+    firstRunDismissed: false,
+    notificationLog: [],
+  };
+}
+
+/**
+ * Boundary cast for the engine generator: the UI already sends the new
+ * balanced weights; the old GeneratorFilters type is replaced by the
+ * coordinator when the engine track lands.
+ */
+export function toEngineFilters(filters: UiFilters, settings: UiSettings): GeneratorFilters {
+  return {
+    ...filters,
+    weights: normalizeWeights(filters.weights),
+    freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec,
+    maxSpreadPct: settings.profit.maxSpreadPct,
+    maxQuoteAgeSec: settings.profit.maxQuoteAgeSec,
+    lots: 1,
+    minLegs: 1,
+  } as unknown as GeneratorFilters;
+}
 
 interface AppStore {
   hub: HubStateSnapshot | null;
@@ -88,24 +373,45 @@ interface AppStore {
   exactMarginByStrategyId: Record<string, { total: number; span: number; exposure: number; hedgeBenefit: number }>;
   builderLegs: StrategyLeg[];
   builderName: string;
-  filters: GeneratorFilters;
-  settings: ExtensionSettings;
+  filters: UiFilters;
+  settings: UiSettings;
   snapshots: IntradaySnapshotRow[];
   deltas: SnapshotDeltaWindow[];
-  sizingConfig: SizingConfig;
   watchlist: WatchlistConfig;
   customPlaybooks: StrategyPlaybook[];
   activePlaybookId: string | null;
   toast: string | null;
   autoOpenStatus: AutoOpenStatus | null;
   setAutoOpenStatus: (s: AutoOpenStatus | null) => void;
-
+  scannerStatus: ScannerStatus | null;
+  setScannerStatus: (s: ScannerStatus | null) => void;
+  scannerConfig: ScannerConfig;
+  updateScannerConfig: (patch: Partial<ScannerConfig>) => void;
+  opportunityFilters: OpportunityFilters;
+  updateOpportunityFilters: (patch: Partial<OpportunityFilters>) => void;
+  opportunities: OpportunityRow[];
+  opportunitiesGeneratedAt: number | null;
+  setOpportunities: (rows: OpportunityRow[], generatedAt: number | null) => void;
+  selectedOpportunityId: string | null;
+  selectOpportunity: (id: string | null) => void;
+  savedOpportunities: SavedOpportunity[];
+  saveOpportunity: (snap: SavedOpportunity) => void;
+  removeSavedOpportunity: (id: string) => void;
+  clearSavedOpportunities: () => void;
+  compareIds: string[];
+  toggleCompare: (id: string) => void;
+  clearCompare: () => void;
+  firstRunDismissed: boolean;
+  dismissFirstRun: () => void;
+  notificationLog: NotificationLogEntry[];
+  addNotificationLog: (entry: Omit<NotificationLogEntry, 'id' | 'ts'>) => void;
+  storageError: string | null;
   setHub: (hub: HubStateSnapshot) => void;
-  setActiveTab: (tab: ActiveTab) => void;
+  setActiveTab: (tab: ActiveTab | string) => void;
   setActiveUnderlying: (symbol: string) => void;
-  updateFilters: (patch: Partial<GeneratorFilters>) => void;
-  updateSettings: (patch: Partial<ExtensionSettings>) => void;
-  updateSizingConfig: (patch: Partial<SizingConfig>) => void;
+  updateFilters: (patch: Partial<UiFilters>) => void;
+  updateWeights: (weights: ScoreWeights) => void;
+  updateSettings: (patch: Partial<UiSettings>) => void;
   updateWatchlist: (patch: Partial<WatchlistConfig>) => void;
   addEventFlag: (flag: EventRiskFlag) => void;
   removeEventFlag: (id: string) => void;
@@ -122,11 +428,9 @@ interface AppStore {
   runGeneration: () => void;
   setSnapshotsData: (snapshots: IntradaySnapshotRow[], deltas: SnapshotDeltaWindow[]) => void;
   hydrateSettings: () => Promise<void>;
-  persistSettings: (settings: ExtensionSettings) => void;
+  persistUiState: () => void;
 }
 
-const STORAGE_SETTINGS_KEY = 'sensiedge_settings_v1';
-const STORAGE_V3_PREFS_KEY = 'sensiedge_v3_prefs_v1';
 let genWorker: Worker | null = null;
 let genReqSeq = 0;
 
@@ -151,7 +455,7 @@ export function getActiveMarket(hub: HubStateSnapshot | null): UnderlyingMarketS
 
 export const useAppStore = create<AppStore>((set, get) => ({
   hub: null,
-  activeTab: 'auto',
+  activeTab: 'dashboard',
   isGenerating: false,
   scanProgress: { scanning: false, done: 0, total: 0 },
   setScanProgress: (scanProgress) => set({ scanProgress }),
@@ -170,93 +474,162 @@ export const useAppStore = create<AppStore>((set, get) => ({
   settings: DEFAULT_SETTINGS,
   snapshots: [],
   deltas: [],
-  sizingConfig: DEFAULT_SIZING_CONFIG,
   watchlist: DEFAULT_WATCHLIST_CONFIG,
   customPlaybooks: [],
   activePlaybookId: null,
   toast: null,
   autoOpenStatus: null,
   setAutoOpenStatus: (autoOpenStatus) => set({ autoOpenStatus }),
-
+  scannerStatus: null,
+  setScannerStatus: (scannerStatus) => set({ scannerStatus }),
+  scannerConfig: { ...DEFAULT_SCANNER_CONFIG },
+  updateScannerConfig: (patch) => {
+    set((s) => ({ scannerConfig: sanitizeScannerConfig({ ...s.scannerConfig, ...patch }) }));
+    get().persistUiState();
+  },
+  opportunityFilters: { ...DEFAULT_OPPORTUNITY_FILTERS },
+  updateOpportunityFilters: (patch) => {
+    set((s) => ({ opportunityFilters: { ...s.opportunityFilters, ...patch } }));
+    get().persistUiState();
+  },
+  opportunities: [],
+  opportunitiesGeneratedAt: null,
+  setOpportunities: (opportunities, opportunitiesGeneratedAt) => set({ opportunities, opportunitiesGeneratedAt }),
+  selectedOpportunityId: null,
+  selectOpportunity: (selectedOpportunityId) => set({ selectedOpportunityId }),
+  savedOpportunities: [],
+  saveOpportunity: (snap) => {
+    set((s) => ({
+      savedOpportunities: [snap, ...s.savedOpportunities.filter((x) => x.id !== snap.id)].slice(0, 100),
+    }));
+    get().persistUiState();
+  },
+  removeSavedOpportunity: (id) => {
+    set((s) => ({
+      savedOpportunities: s.savedOpportunities.filter((x) => x.id !== id),
+      compareIds: s.compareIds.filter((x) => x !== id),
+    }));
+    get().persistUiState();
+  },
+  clearSavedOpportunities: () => {
+    set({ savedOpportunities: [], compareIds: [] });
+    get().persistUiState();
+  },
+  compareIds: [],
+  toggleCompare: (id) => {
+    const { ids, error } = toggleCompareSelection(get().compareIds, id, 4);
+    if (error) {
+      get().setToast(error);
+      return;
+    }
+    set({ compareIds: ids });
+    get().persistUiState();
+  },
+  clearCompare: () => {
+    set({ compareIds: [] });
+    get().persistUiState();
+  },
+  firstRunDismissed: false,
+  dismissFirstRun: () => {
+    set({ firstRunDismissed: true });
+    get().persistUiState();
+  },
+  notificationLog: [],
+  addNotificationLog: (entry) => {
+    set((s) => ({
+      notificationLog: [
+        { ...entry, id: `n-${Date.now()}-${s.notificationLog.length}`, ts: Date.now() },
+        ...s.notificationLog,
+      ].slice(0, 50),
+    }));
+    get().persistUiState();
+  },
+  storageError: null,
   setHub: (hub) => set({ hub }),
-  setActiveTab: (activeTab) => set({ activeTab }),
+  setActiveTab: (tab) => set({ activeTab: normalizeActiveTab(tab) }),
   setActiveUnderlying: (symbol) => {
-    chrome.runtime?.sendMessage?.({ type: 'SET_ACTIVE_UNDERLYING', underlying: symbol });
+    try {
+      chrome.runtime?.sendMessage?.({ type: 'SET_ACTIVE_UNDERLYING', underlying: symbol });
+    } catch { /* outside extension */ }
     set((s) => ({
       hub: s.hub ? { ...s.hub, activeUnderlying: symbol } : s.hub,
       filters: { ...s.filters, primaryExpiry: null, secondaryExpiry: null },
     }));
   },
-  updateFilters: (patch) => set((s) => ({ filters: { ...s.filters, ...patch, lots: 1 } })),
-  updateSizingConfig: (patch) =>
-    set((s) => {
-      const next = { ...s.sizingConfig, ...patch };
-      void chrome.storage?.local?.set?.({ [STORAGE_V3_PREFS_KEY]: { sizingConfig: next, watchlist: s.watchlist, customPlaybooks: s.customPlaybooks } });
-      return { sizingConfig: next };
-    }),
-  updateWatchlist: (patch) =>
-    set((s) => {
-      const next = { ...s.watchlist, ...patch };
-      void chrome.storage?.local?.set?.({ [STORAGE_V3_PREFS_KEY]: { sizingConfig: s.sizingConfig, watchlist: next, customPlaybooks: s.customPlaybooks } });
-      return { watchlist: next };
-    }),
-  addEventFlag: (flag) =>
-    set((s) => {
-      const next = { ...s.watchlist, eventFlags: [...s.watchlist.eventFlags, flag] };
-      void chrome.storage?.local?.set?.({ [STORAGE_V3_PREFS_KEY]: { sizingConfig: s.sizingConfig, watchlist: next, customPlaybooks: s.customPlaybooks } });
-      return { watchlist: next };
-    }),
-  removeEventFlag: (id) =>
-    set((s) => {
-      const next = { ...s.watchlist, eventFlags: s.watchlist.eventFlags.filter((f) => f.id !== id) };
-      void chrome.storage?.local?.set?.({ [STORAGE_V3_PREFS_KEY]: { sizingConfig: s.sizingConfig, watchlist: next, customPlaybooks: s.customPlaybooks } });
-      return { watchlist: next };
-    }),
-  applyPlaybookById: (id) =>
+  updateFilters: (patch) => {
+    set((s) => ({ filters: { ...s.filters, ...patch, lots: 1, minLegs: 1 } }));
+    get().persistUiState();
+  },
+  updateWeights: (weights) => {
+    set((s) => ({ filters: { ...s.filters, weights: { ...weights } } }));
+    get().persistUiState();
+  },
+  updateWatchlist: (patch) => {
+    set((s) => ({ watchlist: sanitizeWatchlist({ ...s.watchlist, ...patch }) }));
+    get().persistUiState();
+  },
+  addEventFlag: (flag) => {
+    set((s) => ({ watchlist: { ...s.watchlist, eventFlags: [...s.watchlist.eventFlags, flag] } }));
+    get().persistUiState();
+  },
+  removeEventFlag: (id) => {
+    set((s) => ({ watchlist: { ...s.watchlist, eventFlags: s.watchlist.eventFlags.filter((f) => f.id !== id) } }));
+    get().persistUiState();
+  },
+  applyPlaybookById: (id) => {
     set((s) => {
       const pb = [...BUILTIN_PLAYBOOKS, ...s.customPlaybooks].find((p) => p.id === id);
       if (!pb) return s;
-      return { filters: { ...applyPlaybook(s.filters, pb), lots: 1 }, activePlaybookId: id };
-    }),
-  saveCustomPlaybook: (name, description) =>
+      const applied = applyPlaybook(
+        s.filters as unknown as GeneratorFilters,
+        pb,
+      ) as unknown as Record<string, unknown>;
+      return { filters: sanitizeFilters(applied), activePlaybookId: id };
+    });
+    get().persistUiState();
+  },
+  saveCustomPlaybook: (name, description) => {
     set((s) => {
       const pb: StrategyPlaybook = {
         id: `custom-${Date.now()}`,
         name: name.trim(),
         description: description.trim() || 'Saved filter profile',
         isBuiltin: false,
-        patch: { ...s.filters },
+        patch: { ...s.filters } as unknown as StrategyPlaybook['patch'],
       };
-      const next = [...s.customPlaybooks, pb];
-      void chrome.storage?.local?.set?.({ [STORAGE_V3_PREFS_KEY]: { sizingConfig: s.sizingConfig, watchlist: s.watchlist, customPlaybooks: next } });
-      return { customPlaybooks: next, activePlaybookId: pb.id };
-    }),
-  deleteCustomPlaybook: (id) =>
-    set((s) => {
-      const next = s.customPlaybooks.filter((p) => p.id !== id);
-      void chrome.storage?.local?.set?.({ [STORAGE_V3_PREFS_KEY]: { sizingConfig: s.sizingConfig, watchlist: s.watchlist, customPlaybooks: next } });
-      return { customPlaybooks: next, activePlaybookId: s.activePlaybookId === id ? null : s.activePlaybookId };
-    }),
-  updateSettings: (patch) =>
-    set((s) => {
-      const next: ExtensionSettings = {
+      return { customPlaybooks: [...s.customPlaybooks, pb], activePlaybookId: pb.id };
+    });
+    get().persistUiState();
+  },
+  deleteCustomPlaybook: (id) => {
+    set((s) => ({
+      customPlaybooks: s.customPlaybooks.filter((p) => p.id !== id),
+      activePlaybookId: s.activePlaybookId === id ? null : s.activePlaybookId,
+    }));
+    get().persistUiState();
+  },
+  updateSettings: (patch) => {
+    set((s) => ({
+      settings: {
         ...s.settings,
         ...patch,
         pricing: patch.pricing ? { ...s.settings.pricing, ...patch.pricing } : s.settings.pricing,
         charges: patch.charges ? { ...s.settings.charges, ...patch.charges } : s.settings.charges,
         margin: patch.margin ? { ...s.settings.margin, ...patch.margin } : s.settings.margin,
         profit: patch.profit
-          ? { ...s.settings.profit, ...patch.profit, autoOpen: normalizeAutoOpenSettings({ ...s.settings.profit.autoOpen, ...(patch.profit.autoOpen ?? {}) }) }
+          ? {
+              ...s.settings.profit,
+              ...patch.profit,
+              autoOpen: pickAutoOpen({ ...s.settings.profit.autoOpen, ...(patch.profit.autoOpen ?? {}) }),
+              notifications: { ...s.settings.profit.notifications, ...(patch.profit.notifications ?? {}) },
+            }
           : s.settings.profit,
-      };
-      get().persistSettings(next);
-      return { settings: next };
-    }),
+      },
+    }));
+    get().persistUiState();
+  },
   selectStrategy: (id, switchToDetail = false) =>
-    set((s) => ({
-      selectedStrategyId: id,
-      activeTab: switchToDetail && id ? 'detail' : s.activeTab,
-    })),
+    set((s) => ({ selectedStrategyId: id, activeTab: switchToDetail && id ? 'detail' : s.activeTab })),
   togglePinStrategy: (id) =>
     set((s) => {
       if (s.pinnedStrategyIds.includes(id)) {
@@ -270,17 +643,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }),
   clearPinnedStrategies: () => set({ pinnedStrategyIds: [] }),
   setExactMargin: (id, margin) =>
-    set((s) => ({
-      exactMarginByStrategyId: { ...s.exactMarginByStrategyId, [id]: margin },
-    })),
+    set((s) => ({ exactMarginByStrategyId: { ...s.exactMarginByStrategyId, [id]: margin } })),
   loadStrategyIntoBuilder: (name, legs) =>
-    set({
-      builderName: name,
-      builderLegs: legs.map((l) => ({ ...l })),
-      activeTab: 'builder',
-    }),
-  setBuilderLegs: (legs, name) =>
-    set((s) => ({ builderLegs: legs, builderName: name ?? s.builderName })),
+    set({ builderName: name, builderLegs: legs.map((l) => ({ ...l })), activeTab: 'builder' }),
+  setBuilderLegs: (legs, name) => set((s) => ({ builderLegs: legs, builderName: name ?? s.builderName })),
   setToast: (toast) => {
     set({ toast });
     if (toast) {
@@ -290,7 +656,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
   },
   setSnapshotsData: (snapshots, deltas) => set({ snapshots, deltas }),
-
   runGeneration: () => {
     const market = getActiveMarket(get().hub);
     if (!market || Object.keys(market.chains).length === 0) {
@@ -300,21 +665,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const { filters, settings } = get();
     const reqId = ++genReqSeq;
     set({ isGenerating: true });
-
     const payload = {
       market,
-      filters: {
-        ...filters,
-        freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec,
-        maxSpreadPct: settings.profit.maxSpreadPct,
-        maxQuoteAgeSec: settings.profit.maxQuoteAgeSec,
-      },
+      filters: toEngineFilters(filters, settings),
       pricing: settings.pricing,
       charges: settings.charges,
       margin: settings.margin,
       nowMs: Date.now(),
     };
-
     const worker = getWorker();
     if (worker) {
       const onMsg = (ev: MessageEvent<{ requestId: number; ok: boolean; result?: ReturnType<typeof generateRankedStrategies>; error?: string }>) => {
@@ -341,8 +699,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
       worker.postMessage({ requestId: reqId, payload });
       return;
     }
-
-    // Synchronous fallback
     try {
       const r = generateRankedStrategies(payload);
       set({
@@ -360,47 +716,71 @@ export const useAppStore = create<AppStore>((set, get) => ({
       get().setToast(String(err));
     }
   },
-
   hydrateSettings: async () => {
     try {
-      const res = await chrome.storage?.local?.get?.([STORAGE_SETTINGS_KEY, STORAGE_V3_PREFS_KEY]);
-      const saved = res?.[STORAGE_SETTINGS_KEY] as Partial<ExtensionSettings> | undefined;
-      const v3 = res?.[STORAGE_V3_PREFS_KEY] as
-        | { sizingConfig?: Partial<SizingConfig>; watchlist?: Partial<WatchlistConfig>; customPlaybooks?: StrategyPlaybook[] }
-        | undefined;
-      set((s) => ({
-        settings: saved
-          ? {
-              ...s.settings,
-              ...saved,
-              pricing: { ...s.settings.pricing, ...saved.pricing },
-              charges: { ...s.settings.charges, ...saved.charges },
-              margin: { ...s.settings.margin, ...saved.margin },
-              freezeQtyMap: { ...s.settings.freezeQtyMap, ...saved.freezeQtyMap },
-              profit: {
-                ...s.settings.profit,
-                ...(saved.profit ?? {}),
-                autoOpen: normalizeAutoOpenSettings((saved.profit as { autoOpen?: unknown } | undefined)?.autoOpen),
-              },
-            }
-          : s.settings,
-        sizingConfig: v3?.sizingConfig ? { ...s.sizingConfig, ...v3.sizingConfig } : s.sizingConfig,
-        watchlist: v3?.watchlist ? { ...s.watchlist, ...v3.watchlist } : s.watchlist,
-        customPlaybooks: Array.isArray(v3?.customPlaybooks) ? v3.customPlaybooks : s.customPlaybooks,
-      }));
-    } catch {
-      // ignore outside extension
+      const res = await chrome.storage?.local?.get?.([STORAGE_V2_KEY, LEGACY_SETTINGS_KEY, LEGACY_PREFS_KEY]);
+      const migrated = migratePersistedState({
+        v2: res?.[STORAGE_V2_KEY],
+        legacySettings: res?.[LEGACY_SETTINGS_KEY],
+        legacyPrefs: res?.[LEGACY_PREFS_KEY],
+      });
+      set({
+        settings: migrated.settings,
+        filters: migrated.filters,
+        watchlist: migrated.watchlist,
+        customPlaybooks: migrated.customPlaybooks,
+        opportunityFilters: migrated.opportunityFilters,
+        scannerConfig: migrated.scannerConfig,
+        savedOpportunities: migrated.savedOpportunities,
+        compareIds: migrated.compareIds,
+        firstRunDismissed: migrated.firstRunDismissed,
+        notificationLog: migrated.notificationLog,
+        storageError: null,
+      });
+      get().persistUiState();
+      try {
+        await chrome.storage?.local?.remove?.(LEGACY_PAUSED_KEY);
+      } catch { /* non-fatal */ }
+    } catch (err) {
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        set({ storageError: `Could not load saved settings: ${String(err)}` });
+      }
     }
   },
-
-  persistSettings: (settings) => {
+  persistUiState: () => {
+    const s = get();
+    const blob: PersistedUiState = {
+      version: STORAGE_VERSION,
+      settings: s.settings,
+      filters: s.filters,
+      watchlist: s.watchlist,
+      customPlaybooks: s.customPlaybooks,
+      opportunityFilters: s.opportunityFilters,
+      scannerConfig: s.scannerConfig,
+      savedOpportunities: s.savedOpportunities,
+      compareIds: s.compareIds,
+      firstRunDismissed: s.firstRunDismissed,
+      notificationLog: s.notificationLog,
+    };
     try {
-      void chrome.storage?.local?.set?.({
-        [STORAGE_SETTINGS_KEY]: settings,
-        'sensiedge-alerts-paused': settings.profit.alertsPaused,
-      });
-    } catch {
-      // ignore
+      const maybePromise = chrome.storage?.local?.set?.({ [STORAGE_V2_KEY]: blob }) as Promise<void> | undefined;
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        void maybePromise
+          .then(() => {
+            if (get().storageError) set({ storageError: null });
+          })
+          .catch((err: unknown) => {
+            const message = `Could not save settings (storage full or unavailable): ${String(err)}`;
+            set({ storageError: message });
+            get().setToast(message);
+          });
+      }
+    } catch (err) {
+      if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+        const message = `Could not save settings: ${String(err)}`;
+        set({ storageError: message });
+        get().setToast(message);
+      }
     }
   },
 }));

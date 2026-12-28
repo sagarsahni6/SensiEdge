@@ -16,18 +16,20 @@ export const STRATEGY_FAMILIES: StrategyFamilyMeta[] = [
   { id: 'short_strangle', label: 'Short Strangle', category: 'NEUTRAL', defaultSelected: true },
   { id: 'short_straddle', label: 'Short Straddle', category: 'NEUTRAL', defaultSelected: true },
   { id: 'jade_lizard', label: 'Jade Lizard', category: 'NEUTRAL', defaultSelected: true },
-  { id: 'reverse_jade_lizard', label: 'Reverse Jade Lizard', category: 'NEUTRAL', defaultSelected: false },
+  { id: 'reverse_jade_lizard', label: 'Reverse Jade Lizard', category: 'NEUTRAL', defaultSelected: true },
   { id: 'broken_wing_butterfly', label: 'Broken-Wing Fly', category: 'NEUTRAL', defaultSelected: true },
   { id: 'bull_put_spread', label: 'Bull Put Spread', category: 'BULLISH', defaultSelected: true },
   { id: 'bull_call_spread', label: 'Bull Call Spread', category: 'BULLISH', defaultSelected: true },
   { id: 'bear_call_spread', label: 'Bear Call Spread', category: 'BEARISH', defaultSelected: true },
   { id: 'bear_put_spread', label: 'Bear Put Spread', category: 'BEARISH', defaultSelected: true },
   { id: 'long_call_butterfly', label: 'Long Call Fly', category: 'NEUTRAL', defaultSelected: true },
-  { id: 'long_put_butterfly', label: 'Long Put Fly', category: 'NEUTRAL', defaultSelected: false },
+  { id: 'long_put_butterfly', label: 'Long Put Fly', category: 'NEUTRAL', defaultSelected: true },
   { id: 'call_ratio_spread', label: 'Call Ratio (1:2)', category: 'BULLISH', defaultSelected: true },
   { id: 'put_ratio_spread', label: 'Put Ratio (1:2)', category: 'BEARISH', defaultSelected: true },
-  { id: 'call_backspread', label: 'Call Backspread (1:2)', category: 'VOLATILITY', defaultSelected: false },
-  { id: 'put_backspread', label: 'Put Backspread (1:2)', category: 'VOLATILITY', defaultSelected: false },
+  { id: 'call_backspread', label: 'Call Backspread (1:2)', category: 'VOLATILITY', defaultSelected: true },
+  { id: 'put_backspread', label: 'Put Backspread (1:2)', category: 'VOLATILITY', defaultSelected: true },
+  { id: 'long_call', label: 'Long Call', category: 'BULLISH', defaultSelected: true },
+  { id: 'long_put', label: 'Long Put', category: 'BEARISH', defaultSelected: true },
   { id: 'long_straddle', label: 'Long Straddle', category: 'VOLATILITY', defaultSelected: true },
   { id: 'long_strangle', label: 'Long Strangle', category: 'VOLATILITY', defaultSelected: true },
   { id: 'call_calendar', label: 'Call Calendar', category: 'MULTI_EXPIRY', requiresMultiExpiry: true, defaultSelected: true },
@@ -42,6 +44,7 @@ export interface CandidateBlueprint {
   family: StrategyFamilyId;
   category: StrategyFamilyMeta['category'];
   legs: StrategyLeg[];
+  labels?: string[];
 }
 
 export function contractToLeg(
@@ -70,16 +73,28 @@ export function contractToLeg(
     midPrice: exec.mid,
     limitPrice: suggestedLimitPrice(c, action),
     spreadPct: exec.spreadPct,
-    quoteUpdatedAt: c.quoteUpdatedAt ?? c.updatedAt,
+    quoteUpdatedAt: (c.quoteUpdatedAt ?? c.updatedAt) > 0 ? (c.quoteUpdatedAt ?? c.updatedAt) : undefined,
+    dataUpdatedAt: c.updatedAt > 0 ? c.updatedAt : undefined,
     priceSource: exec.source,
-    iv: c.iv && c.iv > 0 ? c.iv : fallbackIv,
+    bidQty: c.bidQty ?? null,
+    askQty: c.askQty ?? null,
+    iv: c.iv && c.iv > 0 ? c.iv : fallbackIv > 0 ? fallbackIv : 0,
+    ivSource: c.iv && c.iv > 0 ? 'MARKET' : fallbackIv > 0 ? 'ASSUMED' : 'UNAVAILABLE',
     forwardPrice,
     tradingsymbol: c.tradingsymbol,
     oi: c.oi,
     volume: c.volume,
     greeks: c.greeks ?? undefined,
     isLiquid: c.isLiquid,
-    warnings: c.liquidityWarnings,
+    warnings: [
+      ...(c.liquidityWarnings ?? []),
+      ...(exec.source === 'EXECUTABLE'
+        ? []
+        : ['Bid/ask unavailable — liquidity unverified, entry priced at LTP.']),
+      ...(c.iv && c.iv > 0
+        ? []
+        : [fallbackIv > 0 ? 'Contract IV unavailable — assumed IV used and labelled.' : 'Contract IV unavailable.']),
+    ],
   };
 }
 
@@ -119,7 +134,7 @@ export function enumerateCandidates(
   if (strikes.length < 3) return out;
   const fwd = primary.futurePrice > 0 ? primary.futurePrice : strikes[Math.floor(strikes.length / 2)];
   const atmIdx = findAtmIndex(strikes, primary.atmStrike > 0 ? primary.atmStrike : fwd);
-  const atmIv = primary.atmIv ?? 0.14;
+  const atmIv = primary.atmIv && primary.atmIv > 0 ? primary.atmIv : 0;
 
   const ce = (s: number): OptionContract | undefined => {
     const c = primary.calls[s];
@@ -141,19 +156,61 @@ export function enumerateCandidates(
     const legs = rawLegs.map((x, idx) =>
       contractToLeg(x.c!, x.action, lots * (x.mult ?? 1), x.fwd ?? fwd, x.iv ?? atmIv, idx),
     );
-    out.push({ name: label, family, category, legs });
+    const labels: string[] = [];
+    // Jade lizard no-upside-risk condition: net credit must cover the
+    // call-spread width. Checked and labelled, never assumed.
+    if (family === 'jade_lizard' || family === 'reverse_jade_lizard') {
+      const perUnitCredit = legs.reduce(
+        (sum, l) => sum + (l.action === 'SELL' ? l.entryPrice : -l.entryPrice) * l.lots,
+        0,
+      );
+      const spreadLegs = legs.filter((l) =>
+        family === 'jade_lizard' ? l.optionType === 'CE' : l.optionType === 'PE',
+      );
+      const width =
+        spreadLegs.length >= 2
+          ? Math.abs(spreadLegs[0].strike - spreadLegs[1].strike)
+          : 0;
+      if (width > 0 && perUnitCredit >= width) {
+        labels.push(
+          family === 'jade_lizard'
+            ? 'No upside risk at expiry: net credit covers the call-spread width.'
+            : 'No downside risk at expiry: net credit covers the put-spread width.',
+        );
+      } else {
+        labels.push(
+          family === 'jade_lizard'
+            ? 'Upside risk remains: net credit is below the call-spread width.'
+            : 'Downside risk remains: net credit is below the put-spread width.',
+        );
+      }
+    }
+    out.push({ name: label, family, category, legs, labels });
   };
 
-  // --- ATM-anchored neutral / volatility ---
+  // --- Single-leg directional ---
+  for (const off of [-2, -1, 0, 1, 2, 3]) {
+    const k = strikes[atmIdx + off];
+    if (!k) continue;
+    push('long_call', `Long Call ${k}C`, 'BULLISH', [{ c: ce(k), action: 'BUY' }]);
+    push('long_put', `Long Put ${k}P`, 'BEARISH', [{ c: pe(k), action: 'BUY' }]);
+  }
+
+  // --- ATM-anchored neutral / volatility (straddle bodies ATM and ±1/±2) ---
   const atmK = strikes[atmIdx];
-  push('short_straddle', `Short Straddle ${atmK}`, 'NEUTRAL', [
-    { c: ce(atmK), action: 'SELL' },
-    { c: pe(atmK), action: 'SELL' },
-  ]);
-  push('long_straddle', `Long Straddle ${atmK}`, 'VOLATILITY', [
-    { c: ce(atmK), action: 'BUY' },
-    { c: pe(atmK), action: 'BUY' },
-  ]);
+  for (const off of [-2, -1, 0, 1, 2]) {
+    const k = strikes[atmIdx + off];
+    if (!k) continue;
+    push('short_straddle', `Short Straddle ${k}`, 'NEUTRAL', [
+      { c: ce(k), action: 'SELL' },
+      { c: pe(k), action: 'SELL' },
+    ]);
+    push('long_straddle', `Long Straddle ${k}`, 'VOLATILITY', [
+      { c: ce(k), action: 'BUY' },
+      { c: pe(k), action: 'BUY' },
+    ]);
+  }
+  void atmK;
 
   // Iron Fly around ATM and ±1 strike
   for (const offset of [-1, 0, 1]) {
@@ -190,9 +247,9 @@ export function enumerateCandidates(
           { c: ce(scK), action: 'BUY' },
         ]);
       }
-      for (const wing of [2, 3, 4]) {
-        const lpK = strikes[atmIdx - pOff - wing];
-        const lcK = strikes[atmIdx + cOff + wing];
+      for (const [putWing, callWing] of [[2, 2], [3, 3], [4, 4], [2, 3], [3, 2], [2, 4], [4, 2], [3, 5], [5, 3]] as const) {
+        const lpK = strikes[atmIdx - pOff - putWing];
+        const lcK = strikes[atmIdx + cOff + callWing];
         if (!lpK || !lcK) continue;
         push('iron_condor', `Iron Condor ${lpK}/${spK}P — ${scK}/${lcK}C`, 'NEUTRAL', [
           { c: pe(lpK), action: 'BUY' },
@@ -284,11 +341,29 @@ export function enumerateCandidates(
           { c: pe(hi), action: 'BUY' },
         ]);
       }
-      if (lo && md && hiBroken && cOff >= 0) {
-        push('broken_wing_butterfly', `Call BWB ${lo}/${md}/${hiBroken}`, 'NEUTRAL', [
+      const loBroken = strikes[mid - w - 1];
+      if (lo && md && hiBroken) {
+        push('broken_wing_butterfly', `Call BWB ${lo}/${md}/${hiBroken} (broken upside)`, 'NEUTRAL', [
           { c: ce(lo), action: 'BUY' },
           { c: ce(md), action: 'SELL', mult: 2 },
           { c: ce(hiBroken), action: 'BUY' },
+        ]);
+        push('broken_wing_butterfly', `Put BWB ${lo}/${md}/${hiBroken} (broken upside)`, 'NEUTRAL', [
+          { c: pe(lo), action: 'BUY' },
+          { c: pe(md), action: 'SELL', mult: 2 },
+          { c: pe(hiBroken), action: 'BUY' },
+        ]);
+      }
+      if (loBroken && md && hi) {
+        push('broken_wing_butterfly', `Call BWB ${loBroken}/${md}/${hi} (broken downside)`, 'NEUTRAL', [
+          { c: ce(loBroken), action: 'BUY' },
+          { c: ce(md), action: 'SELL', mult: 2 },
+          { c: ce(hi), action: 'BUY' },
+        ]);
+        push('broken_wing_butterfly', `Put BWB ${loBroken}/${md}/${hi} (broken downside)`, 'NEUTRAL', [
+          { c: pe(loBroken), action: 'BUY' },
+          { c: pe(md), action: 'SELL', mult: 2 },
+          { c: pe(hi), action: 'BUY' },
         ]);
       }
     }
@@ -327,7 +402,7 @@ export function enumerateCandidates(
   // Multi-expiry Calendars & Diagonals
   if (secondary && secondary.expiry > primary.expiry) {
     const fwd2 = secondary.futurePrice > 0 ? secondary.futurePrice : fwd;
-    const iv2 = secondary.atmIv ?? atmIv;
+    const iv2 = secondary.atmIv && secondary.atmIv > 0 ? secondary.atmIv : atmIv;
     const ce2 = (s: number) => {
       const c = secondary.calls[s];
       return c && validCheck(c) ? c : undefined;
@@ -337,7 +412,7 @@ export function enumerateCandidates(
       return p && validCheck(p) ? p : undefined;
     };
 
-    for (const off of [-2, -1, 0, 1, 2]) {
+    for (const off of [-3, -2, -1, 0, 1, 2, 3]) {
       const k = strikes[atmIdx + off];
       if (!k) continue;
       push('call_calendar', `Call Calendar ${k} (${primary.expiryLabel ?? primary.expiry}/${secondary.expiryLabel ?? secondary.expiry})`, 'MULTI_EXPIRY', [
@@ -349,22 +424,24 @@ export function enumerateCandidates(
         { c: pe2(k), action: 'BUY', fwd: fwd2, iv: iv2 },
       ]);
     }
-    for (const w of [1, 2, 3]) {
-      const scK = strikes[atmIdx + w];
-      const lcK = strikes[atmIdx + w - 1];
-      if (scK && lcK) {
-        push('call_diagonal', `Call Diagonal ${lcK}→${scK}`, 'MULTI_EXPIRY', [
-          { c: ce(scK), action: 'SELL', fwd, iv: atmIv },
-          { c: ce2(lcK), action: 'BUY', fwd: fwd2, iv: iv2 },
-        ]);
-      }
-      const spK = strikes[atmIdx - w];
-      const lpK = strikes[atmIdx - w + 1];
-      if (spK && lpK) {
-        push('put_diagonal', `Put Diagonal ${lpK}→${spK}`, 'MULTI_EXPIRY', [
-          { c: pe(spK), action: 'SELL', fwd, iv: atmIv },
-          { c: pe2(lpK), action: 'BUY', fwd: fwd2, iv: iv2 },
-        ]);
+    for (const w of [1, 2, 3, 4]) {
+      for (const shift of [-2, -1, 1, 2]) {
+        const scK = strikes[atmIdx + w];
+        const lcK = strikes[atmIdx + w + shift];
+        if (scK && lcK && lcK !== scK) {
+          push('call_diagonal', `Call Diagonal ${lcK}→${scK}`, 'MULTI_EXPIRY', [
+            { c: ce(scK), action: 'SELL', fwd, iv: atmIv },
+            { c: ce2(lcK), action: 'BUY', fwd: fwd2, iv: iv2 },
+          ]);
+        }
+        const spK = strikes[atmIdx - w];
+        const lpK = strikes[atmIdx - w - shift];
+        if (spK && lpK && lpK !== spK) {
+          push('put_diagonal', `Put Diagonal ${lpK}→${spK}`, 'MULTI_EXPIRY', [
+            { c: pe(spK), action: 'SELL', fwd, iv: atmIv },
+            { c: pe2(lpK), action: 'BUY', fwd: fwd2, iv: iv2 },
+          ]);
+        }
       }
     }
     for (const off of [1, 2, 3]) {
