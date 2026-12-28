@@ -4,6 +4,7 @@ import {
   DEFAULT_SCORE_WEIGHTS,
   assignWinnerCategories,
   balancedScore,
+  compactRewardRiskLabel,
   buildOpportunityCsv,
   configuredSymbols,
   dedupeOpportunities,
@@ -122,6 +123,13 @@ describe('opportunity rows, winners, filter/sort', () => {
   it('labels undefined risk and never renders null R:R as infinity', () => {
     const undef = row('NIFTY', {}, { isUnlimitedLoss: true, maxLoss: null, riskReward: null, maxProfit: 2000 });
     expect(rewardRiskLabel(undef)).toMatch(/Undefined/);
+    expect(compactRewardRiskLabel(undef)).toBe('Undefined');
+    const finite = row('NIFTY', {}, {
+      riskReward: 1.28,
+      rewardRiskLabel: '1.28 : 1 (finite max profit / defined max loss)',
+    });
+    expect(compactRewardRiskLabel(finite)).toBe('1.28 : 1');
+    expect(rewardRiskLabel(finite)).toContain('finite max profit / defined max loss');
     expect(undef.factors.rewardRisk).toBeNull();
     const csv = buildOpportunityCsv([undef]);
     expect(csv).toContain('Undefined (unlimited)');

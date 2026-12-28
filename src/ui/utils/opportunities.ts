@@ -605,6 +605,21 @@ export function rewardRiskLabel(row: OpportunityRow): string {
   return 'Unavailable';
 }
 
+/**
+ * Compact R:R for dense table cells. The full meaning stays available via
+ * rewardRiskLabel() (tooltip + opportunity detail); this only shortens the
+ * cell so it never wraps per-character. Semantics are unchanged.
+ */
+export function compactRewardRiskLabel(row: OpportunityRow): string {
+  const a = row.strategy.analytics;
+  if (a.riskReward !== null && Number.isFinite(a.riskReward)) {
+    return `${a.riskReward.toFixed(2)} : 1`;
+  }
+  if (a.isUnlimitedLoss) return 'Undefined';
+  if (a.isUnlimitedProfit) return 'Unlimited';
+  return '—';
+}
+
 export function toggleCompareSelection(
   current: string[],
   id: string,

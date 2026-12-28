@@ -11,6 +11,11 @@ import {
 } from '../ai-client';
 import { DraftNumberInput } from './DraftNumberInput';
 
+/** Short select label; full preset label + model ID stay in title/helper. */
+export function shortModelLabel(label: string): string {
+  return label.replace(/\s*\([^)]*\)\s*$/, '').replace(/\s+A\d+B$/, '');
+}
+
 const FEATURE_LABELS: Array<[keyof AiSettings['features'], string]> = [
   ['marketBrief', 'Market Brief'],
   ['strategyReview', 'Strategy review / critic / compare'],
@@ -99,17 +104,21 @@ export function AiSettingsCard() {
         {status?.lastError ? ` • Last error: ${status.lastError}` : ''}
       </div>
 
-      <div className="grid-2" style={{ marginTop: 8 }}>
+      <div className="ai-settings-grid" style={{ marginTop: 8 }}>
         <div className="field">
           <label htmlFor="ai-key">NVIDIA API key</label>
           <input
             id="ai-key"
             type="password"
             autoComplete="off"
-            placeholder={status?.keySaved ? 'Key saved — enter to replace' : 'Paste fresh dedicated key'}
+            placeholder={status?.keySaved ? 'Saved — paste to replace' : 'Paste fresh key'}
+            title={status?.keySaved ? 'Key saved — enter a new key to replace it' : 'Paste a fresh dedicated NVIDIA API key'}
             value={keyDraft}
             onChange={(e) => setKeyDraft(e.target.value)}
           />
+          <span className="field-help">
+            {status?.keySaved ? 'Key saved (masked). Paste a new key to replace it.' : 'Fresh dedicated key only — never reuse an exposed key.'}
+          </span>
         </div>
         <div className="field">
           <label htmlFor="ai-key-storage">Key storage</label>
@@ -118,9 +127,14 @@ export function AiSettingsCard() {
             value={ai.keyStorageMode}
             onChange={(e) => patch({ keyStorageMode: e.target.value as AiSettings['keyStorageMode'] })}
           >
-            <option value="session">Session only (safest, default)</option>
-            <option value="local">Remember on this device</option>
+            <option value="session">Session only</option>
+            <option value="local">Remember on device</option>
           </select>
+          <span className="field-help">
+            {ai.keyStorageMode === 'session'
+              ? 'Safest (default): key clears when Chrome closes.'
+              : 'Stored in this Chrome profile only; never synced.'}
+          </span>
         </div>
       </div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
@@ -165,33 +179,38 @@ export function AiSettingsCard() {
       </div>
       {message && <div className="dim" style={{ fontSize: 10, marginTop: 6 }} role="status">{message}</div>}
 
-      <div className="grid-2" style={{ marginTop: 10 }}>
+      <div className="ai-settings-grid" style={{ marginTop: 10 }}>
         <div className="field">
           <label htmlFor="ai-fast-model">Fast model</label>
-          <select id="ai-fast-model" value={ai.fastModel} onChange={(e) => patch({ fastModel: e.target.value })}>
-            {AI_MODEL_PRESETS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          <select id="ai-fast-model" value={ai.fastModel} title={ai.fastModel} onChange={(e) => patch({ fastModel: e.target.value })}>
+            {AI_MODEL_PRESETS.map((m) => <option key={m.id} value={m.id} title={`${m.label} — ${m.id}`}>{shortModelLabel(m.label)}</option>)}
           </select>
+          <span className="field-help mono">{ai.fastModel}</span>
         </div>
         <div className="field">
           <label htmlFor="ai-reasoning-model">Reasoning model</label>
-          <select id="ai-reasoning-model" value={ai.reasoningModel} onChange={(e) => patch({ reasoningModel: e.target.value })}>
-            {AI_MODEL_PRESETS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          <select id="ai-reasoning-model" value={ai.reasoningModel} title={ai.reasoningModel} onChange={(e) => patch({ reasoningModel: e.target.value })}>
+            {AI_MODEL_PRESETS.map((m) => <option key={m.id} value={m.id} title={`${m.label} — ${m.id}`}>{shortModelLabel(m.label)}</option>)}
           </select>
+          <span className="field-help mono">{ai.reasoningModel}</span>
         </div>
         <div className="field">
-          <label htmlFor="ai-custom-model">Custom model ID (optional override)</label>
+          <label htmlFor="ai-custom-model">Custom model ID</label>
           <input
             id="ai-custom-model"
             placeholder="vendor/model-name"
             value={ai.customModel}
+            title="Optional override — when set, this model ID is used instead of the presets"
             onChange={(e) => patch({ customModel: e.target.value.trim() })}
           />
+          <span className="field-help">Optional override for the presets above.</span>
         </div>
         <div className="field">
-          <label htmlFor="ai-fallback-model">Fallback model (model-unavailable only)</label>
-          <select id="ai-fallback-model" value={ai.fallbackModel} onChange={(e) => patch({ fallbackModel: e.target.value })}>
-            {AI_MODEL_PRESETS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+          <label htmlFor="ai-fallback-model">Fallback model</label>
+          <select id="ai-fallback-model" value={ai.fallbackModel} title={ai.fallbackModel} onChange={(e) => patch({ fallbackModel: e.target.value })}>
+            {AI_MODEL_PRESETS.map((m) => <option key={m.id} value={m.id} title={`${m.label} — ${m.id}`}>{shortModelLabel(m.label)}</option>)}
           </select>
+          <span className="field-help">Used only if the primary model is unavailable. <span className="mono">{ai.fallbackModel}</span></span>
         </div>
       </div>
 

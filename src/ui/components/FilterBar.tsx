@@ -189,7 +189,7 @@ export function FilterBar() {
         <div style={{ display: 'flex', gap: 4 }}>
           <input
             type="number"
-            style={{ width: 62 }}
+            style={{ width: 78 }}
             placeholder="Min OI" aria-label="Minimum open interest"
             value={filters.minOi || ''}
             onChange={(e) => updateFilters({ minOi: Number(e.target.value) || 0 })}
