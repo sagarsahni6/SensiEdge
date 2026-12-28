@@ -14,6 +14,12 @@ import { configuredSymbols } from '../utils/opportunities';
  * managed scanner: Pause/Resume controls the scanner only and never
  * gates recommendations. Builder uses the single freshness/selection
  * gate with a stale warning.
+ *
+ * Inside SensiEdge's own dashboard/side panel the dock starts collapsed:
+ * every dock action is already reachable from the page itself, and an
+ * expanded dock obscures primary content (charges/exports, AI panels).
+ * Expanding still works for the session. The dock over Sensibull pages
+ * is the separate content-script overlay and is unaffected.
  */
 export function FloatingDock() {
   const hub = useAppStore((s) => s.hub);
@@ -43,7 +49,7 @@ export function FloatingDock() {
   const scannerState = scannerStatus?.state ?? 'idle';
   const configuredCount = configuredSymbols(watchlist.indices, watchlist.stocks).length;
 
-  const collapsed = settings.profit.dockCollapsed;
+  const [collapsed, setCollapsed] = useState(true);
   const corner = settings.profit.dockCorner;
   const pos: React.CSSProperties = {
     position: 'fixed',
@@ -65,7 +71,7 @@ export function FloatingDock() {
       title={disabledReason ?? label}
       disabled={Boolean(disabledReason)}
       onClick={onClick}
-      style={{ justifyContent: 'flex-start' }}
+      style={{ justifyContent: 'flex-start', minWidth: 0, padding: '3px 5px', fontSize: 10 }}
     >
       {icon} {label}
     </button>
@@ -82,7 +88,8 @@ export function FloatingDock() {
         borderRadius: 12,
         padding: 7,
         boxShadow: '0 10px 28px rgba(0,0,0,.3)',
-        width: collapsed ? 'auto' : 176,
+        width: collapsed ? 'auto' : 'min(198px, calc(100vw - 24px))',
+        maxWidth: 'calc(100vw - 24px)',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -93,7 +100,7 @@ export function FloatingDock() {
             background: live.status === 'LIVE' ? '#22c55e' : '#ef4444',
           }}
         />
-        <strong style={{ fontSize: 10 }}>
+        <strong style={{ fontSize: 10, whiteSpace: 'nowrap' }}>
           {live.status}{live.ageSec !== null ? ` ${live.ageSec}s` : ''} • scanner {scannerState}
         </strong>
         <span style={{ flex: 1 }} />
@@ -114,7 +121,7 @@ export function FloatingDock() {
           aria-label={collapsed ? 'Expand dock' : 'Collapse dock'}
           aria-expanded={!collapsed}
           title={collapsed ? 'Expand' : 'Collapse'}
-          onClick={() => updateSettings({ profit: { ...settings.profit, dockCollapsed: !collapsed } })}
+          onClick={() => setCollapsed(!collapsed)}
         >
           <ChevronDown size={11} aria-hidden="true" style={{ transform: collapsed ? 'rotate(-90deg)' : undefined }} />
         </button>

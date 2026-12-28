@@ -69,37 +69,41 @@ export function PayoffChart({
       return spots[bestIdx];
     };
 
+    // Marker labels are lane-staggered above the plot: markers whose x
+    // positions cluster (spot / max pain / walls near the peak) get
+    // increasing label distances so they never overlap each other.
+    const markers: Array<{ value: number; text: string; color: string; type: string; width: number }> = [];
+    if (spot > 0) markers.push({ value: spot, text: `Spot ${Math.round(spot)}`, color: '#0284c7', type: 'solid', width: 1.5 });
+    if (callWall) markers.push({ value: callWall, text: `CW ${callWall}`, color: '#dc2626', type: 'dotted', width: 1 });
+    if (putWall) markers.push({ value: putWall, text: `PW ${putWall}`, color: '#15803d', type: 'dotted', width: 1 });
+    if (maxPain) markers.push({ value: maxPain, text: `MP ${maxPain}`, color: '#b45309', type: 'dashed', width: 1 });
+    const xRange = Math.max(1, curve[curve.length - 1].spot - curve[0].spot);
+    const laneByValue = new Map<number, number>();
+    let lane = 0;
+    let prevValue: number | null = null;
+    for (const m of [...markers].sort((a, b) => a.value - b.value)) {
+      lane = prevValue !== null && m.value - prevValue < xRange * 0.09 ? lane + 1 : 0;
+      laneByValue.set(m.value, lane);
+      prevValue = m.value;
+    }
     const markLines: Array<Record<string, unknown>> = [
       { yAxis: 0, lineStyle: { color: '#64748b', type: 'dashed', width: 1 }, label: { show: false } },
+      ...markers.map((m) => ({
+        xAxis: nearestLabel(m.value),
+        lineStyle: { color: m.color, width: m.width, type: m.type },
+        label: {
+          formatter: m.text,
+          color: m.color,
+          fontSize: 9.5,
+          fontWeight: 600,
+          position: 'end',
+          distance: 4 + (laneByValue.get(m.value) ?? 0) * 15,
+          backgroundColor: 'rgba(255,255,255,0.88)',
+          padding: [1, 3],
+          borderRadius: 3,
+        },
+      })),
     ];
-    if (spot > 0) {
-      markLines.push({
-        xAxis: nearestLabel(spot),
-        lineStyle: { color: '#38bdf8', width: 1.5, type: 'solid' },
-        label: { formatter: `Spot ${Math.round(spot)}`, color: '#38bdf8', fontSize: 9.5, distance: 4, position: 'end' },
-      });
-    }
-    if (callWall) {
-      markLines.push({
-        xAxis: nearestLabel(callWall),
-        lineStyle: { color: '#f87171', type: 'dotted', width: 1 },
-        label: { formatter: `CW ${callWall}`, color: '#f87171', fontSize: 9, position: 'insideEndTop' },
-      });
-    }
-    if (putWall) {
-      markLines.push({
-        xAxis: nearestLabel(putWall),
-        lineStyle: { color: '#10d98a', type: 'dotted', width: 1 },
-        label: { formatter: `PW ${putWall}`, color: '#10d98a', fontSize: 9, position: 'insideEndTop' },
-      });
-    }
-    if (maxPain) {
-      markLines.push({
-        xAxis: nearestLabel(maxPain),
-        lineStyle: { color: '#fbbf24', type: 'dashed', width: 1 },
-        label: { formatter: `MP ${maxPain}`, color: '#fbbf24', fontSize: 9, position: 'insideMiddleTop' },
-      });
-    }
     breakevens.slice(0, 4).forEach((be) => {
       markLines.push({
         xAxis: nearestLabel(be),
@@ -113,6 +117,7 @@ export function PayoffChart({
         ? {
             silent: true,
             itemStyle: { color: 'rgba(56,189,248,0.08)' },
+            label: { show: false },
             data: [[{ xAxis: nearestLabel(spot - expectedMove1Sd), name: '1σ' }, { xAxis: nearestLabel(spot + expectedMove1Sd) }]],
           }
         : undefined;
@@ -184,7 +189,7 @@ export function PayoffChart({
     chart.setOption(
       {
         animation: false,
-        grid: { left: 52, right: 16, top: 50, bottom: 26 },
+        grid: { left: 52, right: 16, top: 84, bottom: 26 },
         tooltip: {
           trigger: 'axis',
           backgroundColor: '#ffffff',

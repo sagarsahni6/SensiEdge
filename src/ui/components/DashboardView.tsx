@@ -14,6 +14,7 @@ import { reviewRecordFromResult } from '../../ai/review-record';
 import { aiCalibrationReport, aiOverlayScore } from '../../ai/calibration';
 import {
   assignWinnerCategories,
+  compactRewardRiskLabel,
   configuredSymbols,
   dedupeOpportunities,
   filterSortOpportunities,
@@ -274,7 +275,7 @@ export function DashboardView() {
             Scanner: {scannerState}
           </span>
         </div>
-        <div className="grid-3 mono" style={{ fontSize: 10.5, gap: 6 }}>
+        <div className="scanner-status-grid mono" style={{ fontSize: 10.5 }}>
           <div>Market ({activeMarket?.underlying ?? '—'}): <strong>{live.status}</strong>{live.ageSec !== null ? ` ${live.ageSec}s` : ''}</div>
           <div>Configured: <strong>{configuredCount}</strong> ({watchlist.indices.length} indices + {watchlist.stocks.length} stocks)</div>
           <div>Scanned: <strong>{scannedCount}</strong> • Stale: <strong>{staleCount}</strong> • Failed: <strong>{failedCount}</strong></div>
@@ -286,7 +287,11 @@ export function DashboardView() {
           <div>
             Top opportunity:{' '}
             {top ? (
-              <button className="btn btn-xs" onClick={() => selectOpportunity(top.id)}>
+              <button
+                className="btn btn-xs top-opp-btn"
+                title={`${top.symbol} ${top.strategy.name} — Balanced ${top.breakdown.total.toFixed(0)}${top.stale ? ' (STALE)' : ''}`}
+                onClick={() => selectOpportunity(top.id)}
+              >
                 {top.symbol} {top.strategy.name} ({top.breakdown.total.toFixed(0)}){top.stale ? ' STALE' : ''}
               </button>
             ) : (
@@ -440,7 +445,7 @@ export function DashboardView() {
         </div>
       </section>
 
-      <section className="card" style={{ padding: 4, overflowX: 'auto' }} aria-label="Opportunities">
+      <section className="card" style={{ padding: 4 }} aria-label="Opportunities">
         {visible.length === 0 ? (
           <div className="empty-state" style={{ fontSize: 11 }}>
             No opportunities yet. Start the scanner (configured universe: {configuredCount} symbols)
@@ -454,7 +459,10 @@ export function DashboardView() {
             </div>
           </div>
         ) : (
-          <table className="table mono" style={{ fontSize: 10 }}>
+          <>
+          <div className="table-scroll-hint" aria-hidden="true">Scroll table sideways for POP / R:R / EV / ROI / actions →</div>
+          <div className="opp-table-wrap">
+          <table className="table mono opp-table" style={{ fontSize: 10 }}>
             <thead>
               <tr>
                 <th>Rank</th>
@@ -482,9 +490,9 @@ export function DashboardView() {
                 const isSaved = saved.some((s) => s.id.startsWith(`${row.id}@`));
                 return (
                   <tr key={row.id} aria-selected={selectedId === row.id}>
-                    <td>{i + 1}</td>
-                    <td><strong>{row.symbol}</strong></td>
-                    <td>
+                    <td className="num">{i + 1}</td>
+                    <td className="nowrap"><strong>{row.symbol}</strong></td>
+                    <td className="col-strategy">
                       <button className="btn btn-xs" onClick={() => selectOpportunity(row.id)}
                         aria-label={`View detail for ${row.symbol} ${row.strategy.name}`}>
                         {row.strategy.name}
@@ -497,14 +505,14 @@ export function DashboardView() {
                         <span className="tag bear" style={{ marginLeft: 3, fontSize: 8 }}>UNDEFINED RISK</span>
                       )}
                     </td>
-                    <td>{row.expiry}</td>
-                    <td>{a.popPct.toFixed(0)}%</td>
-                    <td>{rewardRiskLabel(row)}</td>
-                    <td className={a.expectedValue >= 0 ? 'pos' : 'neg'}>{fmtInr(a.expectedValue, true)}</td>
-                    <td title={a.roiDenominatorLabel ?? 'margin estimate (ROM)'}>
+                    <td className="nowrap">{row.expiry}</td>
+                    <td className="num">{a.popPct.toFixed(0)}%</td>
+                    <td className="num" title={rewardRiskLabel(row)}>{compactRewardRiskLabel(row)}</td>
+                    <td className={`num ${a.expectedValue >= 0 ? 'pos' : 'neg'}`}>{fmtInr(a.expectedValue, true)}</td>
+                    <td className="num" title={a.roiDenominatorLabel ?? 'margin estimate (ROM)'}>
                       {roi === null || roi === undefined ? '—' : `${roi.toFixed(1)}%`}
                     </td>
-                    <td><strong>{row.breakdown.total.toFixed(0)}</strong>{(() => {
+                    <td className="nowrap"><strong>{row.breakdown.total.toFixed(0)}</strong>{(() => {
                         const review = aiReviews.find((r) => r.opportunityId === row.id);
                         if (!review) return null;
                         const overlay = aiOverlayScore({
@@ -521,15 +529,15 @@ export function DashboardView() {
                           </span>
                         );
                       })()}</td>
-                    <td className="pos">{a.isUnlimitedProfit ? 'Unlimited' : fmtInr(a.maxProfit)}</td>
-                    <td className="neg">{a.isUnlimitedLoss ? 'Undefined' : fmtInr(a.maxLoss)}</td>
-                    <td>{row.regimeLabel}</td>
-                    <td>{row.factors.liquidity === null ? '—' : row.factors.liquidity.toFixed(0)}</td>
-                    <td>{a.dataQuality === undefined || a.dataQuality === null ? (row.stale ? 'stale' : 'fresh') : String(a.dataQuality)}</td>
-                    <td title={row.dataUpdatedAt ? formatIst(row.dataUpdatedAt) : 'unavailable'}>
+                    <td className="num pos">{a.isUnlimitedProfit ? 'Unlimited' : fmtInr(a.maxProfit)}</td>
+                    <td className="num neg">{a.isUnlimitedLoss ? 'Undefined' : fmtInr(a.maxLoss)}</td>
+                    <td className="col-regime">{row.regimeLabel}</td>
+                    <td className="num">{row.factors.liquidity === null ? '—' : row.factors.liquidity.toFixed(0)}</td>
+                    <td className="col-confidence">{a.dataQuality === undefined || a.dataQuality === null ? (row.stale ? 'stale' : 'fresh') : String(a.dataQuality)}</td>
+                    <td className="nowrap" title={row.dataUpdatedAt ? formatIst(row.dataUpdatedAt) : 'unavailable'}>
                       {timestampWithAge(row.dataUpdatedAt, nowMs)}
                     </td>
-                    <td>
+                    <td className="col-actions">
                       <div style={{ display: 'flex', gap: 3, flexWrap: 'wrap' }}>
                         <button className="btn btn-xs" aria-label={`Detail ${row.symbol} ${row.strategy.name}`}
                           onClick={() => selectOpportunity(row.id)}>Detail</button>
@@ -579,6 +587,8 @@ export function DashboardView() {
               })}
             </tbody>
           </table>
+          </div>
+          </>
         )}
       </section>
 
@@ -653,7 +663,7 @@ function OpportunityDetail({
         </span>
         <button className="btn btn-xs" onClick={onClose} aria-label="Close detail">Close</button>
       </div>
-      <div className="grid-3 mono" style={{ fontSize: 10.5, gap: 6 }}>
+      <div className="scanner-status-grid mono" style={{ fontSize: 10.5 }}>
         <div>POP ({a.popModelLabel ?? a.popModel}): <strong>{a.popPct.toFixed(1)}%</strong>
           {a.popConfidence !== undefined && a.popConfidence !== null ? ` • confidence ${a.popConfidence}` : ''}</div>
         <div>R:R: <strong>{rewardRiskLabel(row)}</strong></div>
@@ -675,6 +685,7 @@ function OpportunityDetail({
 
       <div style={{ marginTop: 8 }}>
         <div style={{ fontWeight: 700, fontSize: 11 }}>Score breakdown</div>
+        <div className="detail-table-wrap">
         <table className="table mono" style={{ fontSize: 10 }}>
           <thead><tr><th>Factor</th><th>Score</th><th>Weight used</th></tr></thead>
           <tbody>
@@ -687,6 +698,7 @@ function OpportunityDetail({
             ))}
           </tbody>
         </table>
+        </div>
         {row.breakdown.notes.map((n) => (
           <div key={n} className="dim" style={{ fontSize: 10 }}>{n}</div>
         ))}
@@ -694,6 +706,7 @@ function OpportunityDetail({
 
       <div style={{ marginTop: 8 }}>
         <div style={{ fontWeight: 700, fontSize: 11 }}>Legs (1 lot)</div>
+        <div className="detail-table-wrap">
         <table className="table mono" style={{ fontSize: 10 }}>
           <thead><tr><th>Side</th><th>Expiry</th><th>Strike</th><th>Lots</th><th>Entry</th><th>LTP</th><th>IV%</th></tr></thead>
           <tbody>
@@ -710,6 +723,7 @@ function OpportunityDetail({
             ))}
           </tbody>
         </table>
+        </div>
       </div>
 
       {(a.popAssumptions?.length || a.popLimitations?.length) ? (

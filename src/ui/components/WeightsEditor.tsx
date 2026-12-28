@@ -62,44 +62,45 @@ export function WeightsEditor({ compact = false }: { compact?: boolean }) {
           Reset 25/20/20/10/10/10/5
         </button>
       </div>
-      <div className={compact ? '' : 'grid-2'} style={{ display: 'grid', gap: 6 }}>
+      <div className="weights-grid" style={compact ? { gridTemplateColumns: '1fr' } : undefined}>
         {WEIGHT_KEYS.map((key) => {
           const inputId = `weight-${key}`;
           return (
-            <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <label htmlFor={inputId} style={{ width: 118, fontSize: 10.5 }}>
-                {WEIGHT_LABELS[key]}
-              </label>
-              <input
-                type="range"
-                min={0}
-                max={60}
-                step={1}
-                value={Math.min(60, weights[key])}
-                aria-label={`${WEIGHT_LABELS[key]} weight slider`}
-                onChange={(e) => updateWeights({ ...weights, [key]: Number(e.target.value) })}
-                style={{ flex: 1 }}
-              />
-              <input
-                id={inputId}
-                className="input mono"
-                type="number"
-                min={0}
-                max={100}
-                step={1}
-                value={drafts[key]}
-                aria-invalid={Boolean(errors[key])}
-                aria-describedby={errors[key] ? `${inputId}-error` : undefined}
-                onChange={(e) => setDrafts((d) => ({ ...d, [key]: e.target.value }))}
-                onBlur={(e) => commit(key, e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') commit(key, (e.target as HTMLInputElement).value);
-                }}
-                style={{ width: 56 }}
-              />
-              <span className="dim mono" style={{ fontSize: 10, width: 52 }}>
-                → {normalized[key].toFixed(1)}%
-              </span>
+            <div key={key} className="weight-row">
+              <div className="weight-row-head">
+                <label htmlFor={inputId}>{WEIGHT_LABELS[key]}</label>
+                <span className="weight-normalized mono">→ {normalized[key].toFixed(1)}%</span>
+              </div>
+              <div className="weight-controls">
+                <input
+                  type="range"
+                  min={0}
+                  max={60}
+                  step={1}
+                  value={Math.min(60, weights[key])}
+                  aria-label={`${WEIGHT_LABELS[key]} weight slider`}
+                  onChange={(e) => updateWeights({ ...weights, [key]: Number(e.target.value) })}
+                />
+                <span className="weight-number">
+                  <input
+                    id={inputId}
+                    className="input mono"
+                    type="number"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={drafts[key]}
+                    aria-invalid={Boolean(errors[key])}
+                    aria-describedby={errors[key] ? `${inputId}-error` : undefined}
+                    onChange={(e) => setDrafts((d) => ({ ...d, [key]: e.target.value }))}
+                    onBlur={(e) => commit(key, e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') commit(key, (e.target as HTMLInputElement).value);
+                    }}
+                  />
+                  <span className="pct" aria-hidden="true">%</span>
+                </span>
+              </div>
               {errors[key] && (
                 <span id={`${inputId}-error`} role="alert" className="neg" style={{ fontSize: 10 }}>
                   {errors[key]}
