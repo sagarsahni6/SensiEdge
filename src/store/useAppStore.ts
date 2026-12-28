@@ -24,6 +24,14 @@ import { STRATEGY_FAMILIES } from '../engine/templates';
 import { generateRankedStrategies } from '../engine/generator';
 import { normalizeAutoOpenSettings, type AutoOpenStatus } from '../engine/auto-open';
 import {
+  DEFAULT_AI_SETTINGS,
+  sanitizeAiSettings,
+  type AiResult,
+  type AiReviewRecord,
+  type AiSettings,
+  type AiStatus,
+} from '../ai/types';
+import {
   DEFAULT_OPPORTUNITY_FILTERS,
   DEFAULT_SCORE_WEIGHTS,
   normalizeWeights,
@@ -119,6 +127,7 @@ export interface UiProfitSettings {
 }
 
 export interface UiSettings {
+  ai: AiSettings;
   profit: UiProfitSettings;
   pricing: PricingConfig;
   charges: ChargesConfig;
@@ -128,6 +137,7 @@ export interface UiSettings {
 }
 
 export const DEFAULT_SETTINGS: UiSettings = {
+  ai: { ...DEFAULT_AI_SETTINGS, features: { ...DEFAULT_AI_SETTINGS.features } },
   profit: {
     autoOpen: { mode: 'when-needed', optionChain: true, liveCharts: true, openInterest: true, pinTabs: false },
     freshnessMaxAgeSec: 30,
@@ -179,6 +189,7 @@ export interface PersistedUiState {
   compareIds: string[];
   firstRunDismissed: boolean;
   notificationLog: NotificationLogEntry[];
+  aiReviews: AiReviewRecord[];
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -205,6 +216,7 @@ function sanitizeSettings(raw: unknown): UiSettings {
   // Allowlist construction: legacy risk/sizing/execution keys in older
   // persisted settings are dropped here, not carried forward.
   return {
+    ai: sanitizeAiSettings(s.ai),
     profit: {
       autoOpen: pickAutoOpen(profit.autoOpen),
       freshnessMaxAgeSec: num(profit.freshnessMaxAgeSec, DEFAULT_SETTINGS.profit.freshnessMaxAgeSec),
@@ -321,6 +333,7 @@ export function migratePersistedState(input: {
       notificationLog: Array.isArray(v.notificationLog)
         ? (v.notificationLog as NotificationLogEntry[]).slice(0, 50)
         : [],
+      aiReviews: Array.isArray(v.aiReviews) ? (v.aiReviews as AiReviewRecord[]).slice(0, 200) : [],
     };
   }
   const prefs = isRecord(input.legacyPrefs) ? input.legacyPrefs : {};
@@ -336,6 +349,7 @@ export function migratePersistedState(input: {
     compareIds: [],
     firstRunDismissed: false,
     notificationLog: [],
+    aiReviews: [],
   };
 }
 
@@ -406,6 +420,14 @@ interface AppStore {
   notificationLog: NotificationLogEntry[];
   addNotificationLog: (entry: Omit<NotificationLogEntry, 'id' | 'ts'>) => void;
   storageError: string | null;
+  aiStatus: AiStatus | null;
+  setAiStatus: (status: AiStatus | null) => void;
+  aiResults: Record<string, AiResult>;
+  setAiResult: (key: string, result: AiResult) => void;
+  aiReviews: AiReviewRecord[];
+  addAiReview: (review: AiReviewRecord) => void;
+  updateAiReviewOutcome: (id: string, pnl: number) => void;
+  clearAiReviews: () => void;
   setHub: (hub: HubStateSnapshot) => void;
   setActiveTab: (tab: ActiveTab | string) => void;
   setActiveUnderlying: (symbol: string) => void;
@@ -545,6 +567,29 @@ export const useAppStore = create<AppStore>((set, get) => ({
     get().persistUiState();
   },
   storageError: null,
+  aiStatus: null,
+  setAiStatus: (aiStatus) => set({ aiStatus }),
+  aiResults: {},
+  setAiResult: (key, result) => set((s) => ({ aiResults: { ...s.aiResults, [key]: result } })),
+  aiReviews: [],
+  addAiReview: (review) => {
+    set((s) => ({
+      aiReviews: [review, ...s.aiReviews.filter((r) => r.id !== review.id)].slice(0, 200),
+    }));
+    get().persistUiState();
+  },
+  updateAiReviewOutcome: (id, pnl) => {
+    set((s) => ({
+      aiReviews: s.aiReviews.map((r) =>
+        r.id === id ? { ...r, outcomePnl: pnl, outcomeWin: pnl > 0, outcomeAt: Date.now() } : r,
+      ),
+    }));
+    get().persistUiState();
+  },
+  clearAiReviews: () => {
+    set({ aiReviews: [], aiResults: {} });
+    get().persistUiState();
+  },
   setHub: (hub) => set({ hub }),
   setActiveTab: (tab) => set({ activeTab: normalizeActiveTab(tab) }),
   setActiveUnderlying: (symbol) => {
@@ -616,6 +661,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
         pricing: patch.pricing ? { ...s.settings.pricing, ...patch.pricing } : s.settings.pricing,
         charges: patch.charges ? { ...s.settings.charges, ...patch.charges } : s.settings.charges,
         margin: patch.margin ? { ...s.settings.margin, ...patch.margin } : s.settings.margin,
+        ai: patch.ai
+          ? sanitizeAiSettings({
+              ...s.settings.ai,
+              ...patch.ai,
+              features: { ...s.settings.ai.features, ...(patch.ai.features ?? {}) },
+            })
+          : s.settings.ai,
         profit: patch.profit
           ? {
               ...s.settings.profit,
@@ -735,6 +787,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         compareIds: migrated.compareIds,
         firstRunDismissed: migrated.firstRunDismissed,
         notificationLog: migrated.notificationLog,
+        aiReviews: migrated.aiReviews,
         storageError: null,
       });
       get().persistUiState();
@@ -761,6 +814,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       compareIds: s.compareIds,
       firstRunDismissed: s.firstRunDismissed,
       notificationLog: s.notificationLog,
+      aiReviews: s.aiReviews,
     };
     try {
       const maybePromise = chrome.storage?.local?.set?.({ [STORAGE_V2_KEY]: blob }) as Promise<void> | undefined;

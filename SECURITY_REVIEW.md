@@ -85,3 +85,37 @@ manual Builder hand-off require Sagar's logged-in Sensibull Chrome session.
 Unit tests and local fixtures do not prove live integration. On login expiry,
 CAPTCHA, or access restriction, the extension must pause and ask Sagar to act
 manually; it must not automate login or bypass protections.
+
+
+## NVIDIA NIM AI addendum (2026-12-28, branch `feat/nvidia-nim-ai`)
+
+- AI is off by default. The only new manifest entry is
+  `optional_host_permissions: ["https://integrate.api.nvidia.com/*"]`,
+  requested inside the Settings enable click and checked with
+  `chrome.permissions.contains()` before calls; revoked permission fails
+  honestly. No `<all_urls>`, `cookies`, `webRequest`, or new content-script
+  matches were added.
+- Only the service worker calls NVIDIA, with a user-entered Bearer key.
+  Privileged AI runtime messages and the `sensiedge-ai` Port are accepted only
+  from SensiEdge's own sidepanel/dashboard pages; content scripts/overlay
+  cannot save keys or run AI. The overlay `ai-brief` action is navigation only.
+- Key storage: session-only default, optional remember-on-device local
+  storage, never sync/export/log/prompt/commit. Status returns masked
+  saved/not-saved only. Secret-pattern guard tests cover source/public assets
+  and assert content scripts never reference the NVIDIA endpoint or AI key
+  commands. Users are warned to use a fresh dedicated key and never reuse an
+  exposed key.
+- Egress is minimized snapshots with payload preview, per-feature toggles,
+  budgets, cache and clear-history controls. Cookies, tokens, device ID,
+  account identity, positions and full raw chains are excluded by snapshot
+  construction and schema validation.
+- Model output is untrusted: structured JSON is parsed/sanitized locally,
+  numeric claims are cross-checked against deterministic facts with visible
+  warnings, rendering is text-only, and output cannot trigger Builder,
+  scanner, settings, storage or any other action. Pasted/imported/journal
+  text is delimited as untrusted data with injection-defence prompting.
+- Residual risks: NVIDIA sees minimized snapshots when AI is used; model
+  availability/quality/rate limits are provider-controlled; AI text can be
+  wrong despite cross-checks, so deterministic metrics remain authoritative.
+  Live NVIDIA and Sensibull verification require the user's fresh key in
+  authenticated Chrome and are not claimed from sandbox tests.

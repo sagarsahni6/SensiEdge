@@ -36,6 +36,7 @@ const ICONS: Record<string, string> = {
   builder: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.1-.5-.5-2.1z"/>',
   pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
   play: '<path d="M6 4l14 8-14 8z"/>',
+  ai: '<path d="M12 3l1.8 4.6L18 9l-4.2 1.4L12 15l-1.8-4.6L6 9l4.2-1.4z"/><path d="M19 15l.8 2L22 18l-2.2 1L19 21l-.8-2L16 18l2.2-1z"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7 7 0 0 0-2-1.2L14.2 3h-4l-.4 2.7a7 7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 2 1.2l.4 2.7h4l.4-2.7a7 7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.1-.4.1-.8.1-1.2z"/>',
   chevron: '<path d="M6 9l6 6 6-6"/>',
   grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
@@ -101,6 +102,7 @@ function mount(): void {
           <button data-action="pause-scan" data-pause aria-label="Pause or resume scanner" title="Pause/resume managed scanner">${icon('pause')} <span data-pause-label>Pause</span></button>
           <button data-action="open-missing" aria-label="Open missing important Sensibull pages now" title="Open missing pages now (background, deduped)">${icon('tabs')} Missing</button>
           <button data-action="settings" aria-label="Open SensiEdge settings" title="Settings">${icon('settings')} Settings</button>
+          <button data-action="ai-brief" aria-label="Open SensiEdge AI brief" title="AI Brief (opens SensiEdge; no key on this page)">${icon('ai')} AI Brief</button>
         </div>
         <div class="msg" data-msg role="status" aria-live="polite"></div>
       </div>

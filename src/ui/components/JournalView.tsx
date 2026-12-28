@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { BookOpen, RefreshCw } from 'lucide-react';
 import { computeJournalStats, type JournalEntry, type JournalOutcome } from '../../engine/journal';
 import { fmtInr } from '../utils/format';
+import { AiPanel } from './AiPanel';
+import { AiLearningCard } from './AiLearningCard';
+import { journalCoachSnapshot } from '../../ai/snapshot-builder';
+import { useAppStore } from '../../store/useAppStore';
 
 function BucketTable({ title, rows }: { title: string; rows: ReturnType<typeof computeJournalStats>['byFamily'] }) {
   if (rows.length === 0) return null;
@@ -35,6 +39,8 @@ function BucketTable({ title, rows }: { title: string; rows: ReturnType<typeof c
 }
 
 export function JournalView() {
+  const aiReviews = useAppStore((s) => s.aiReviews);
+  const updateAiReviewOutcome = useAppStore((s) => s.updateAiReviewOutcome);
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [pnlInputs, setPnlInputs] = useState<Record<number, string>>({});
 
@@ -64,11 +70,31 @@ export function JournalView() {
     if (!Number.isFinite(pnl)) return;
     chrome.runtime?.sendMessage?.(
       { type: 'CLOSE_JOURNAL', id: e.id, realisedPnl: pnl, outcome },
-      () => load(),
+      () => {
+        // Link outcome to matching AI reviews (same symbol/family/name, no outcome yet).
+        for (const review of aiReviews) {
+          if (
+            review.outcomeWin === undefined &&
+            review.symbol === e.symbol &&
+            review.family === e.family &&
+            review.strategyName === e.name
+          ) updateAiReviewOutcome(review.id, pnl);
+        }
+        load();
+      },
     );
   };
 
   return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+    <AiPanel
+      title="AI Journal Coach"
+      buttonLabel="Coach my journal with AI"
+      resultKey="journal-coach"
+      disabledReason={entries.length ? null : 'No journal entries yet.'}
+      snapshot={() => journalCoachSnapshot(entries)}
+    />
+    <AiLearningCard entries={entries} />
     <div className="card">
       <div className="card-title">
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -120,6 +146,7 @@ export function JournalView() {
           No journal entries yet — open Auto Brief with a live chain and recommendations will be logged.
         </div>
       )}
+    </div>
     </div>
   );
 }

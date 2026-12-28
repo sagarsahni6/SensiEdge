@@ -7,6 +7,8 @@ import {
   type BacktestFamily,
 } from '../../engine/backtest';
 import { fmtInr } from '../utils/format';
+import { AiPanel } from './AiPanel';
+import { backtestSnapshot } from '../../ai/snapshot-builder';
 import {
   backtestHistoricalChains,
   parseHistoricalChainCsv,
@@ -41,6 +43,27 @@ export function BacktestView() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <AiPanel
+        title="AI Backtest Analyst"
+        buttonLabel="Analyse backtest with AI"
+        resultKey="backtest-analyst"
+        disabledReason={result || chainResult ? null : 'Run a backtest first (approximation or historical chain).'}
+        snapshot={() => {
+          const source = (chainResult ?? result) as unknown as Record<string, unknown> | null;
+          const summary: Record<string, unknown> = {};
+          for (const [key, value] of Object.entries(source ?? {})) {
+            if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean' || value === null) {
+              summary[key] = value;
+            } else if (Array.isArray(value) && value.every((v) => typeof v === 'string')) {
+              summary[key] = value.slice(0, 10);
+            }
+          }
+          return backtestSnapshot(
+            summary,
+            chainResult ? 'historical-chain walk-forward' : 'spot ATM-IV approximation',
+          );
+        }}
+      />
       <div className="card">
         <div className="card-title"><FlaskConical size={13} aria-hidden="true" /> Spot / ATM-IV Approximation (not a genuine options backtest)</div>
         <div className="text-muted" style={{ fontSize: 10, marginBottom: 6 }}>

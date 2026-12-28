@@ -20,6 +20,7 @@ export const OVERLAY_ACTIONS = [
   'resume-scan',
   'stop-scan',
   'settings',
+  'ai-brief',
 ] as const;
 export type OverlayAction = (typeof OVERLAY_ACTIONS)[number];
 

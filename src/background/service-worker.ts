@@ -1,4 +1,6 @@
-import type { PortBroadcastMessage, RuntimeRequest, RuntimeResponse } from '../types/messages';
+import type { AiPortEvent, AiPortMessage, PortBroadcastMessage, RuntimeRequest, RuntimeResponse } from '../types/messages';
+import { AiService, type AiStorageArea } from '../ai/ai-service';
+import { NVIDIA_NIM_ORIGIN, redactSecrets } from '../ai/types';
 import { builderGate, isOverlayAction, isSensibullSenderUrl, overlayStatusLabel, validateBuilderLegs, type DockState } from '../engine/overlay-gate';
 import { MultiTabStateHub } from './state-hub';
 import {
@@ -52,6 +54,28 @@ import {
 } from './snapshot-db';
 
 const hub = new MultiTabStateHub();
+
+function aiStorageArea(area: chrome.storage.StorageArea): AiStorageArea {
+  return {
+    get: (keys) => area.get(keys) as Promise<Record<string, unknown>>,
+    set: (items) => area.set(items),
+    remove: (keys) => area.remove(keys),
+  };
+}
+
+const aiService = new AiService({
+  sessionStorage: aiStorageArea(
+    (chrome.storage as unknown as { session?: chrome.storage.StorageArea }).session ?? chrome.storage.local,
+  ),
+  localStorage: aiStorageArea(chrome.storage.local),
+  hasPermission: async () => {
+    try {
+      return await chrome.permissions.contains({ origins: [NVIDIA_NIM_ORIGIN] });
+    } catch {
+      return false;
+    }
+  },
+});
 const ports = new Set<chrome.runtime.Port>();
 let broadcastTimer: ReturnType<typeof setTimeout> | null = null;
 let persistHubTimer: ReturnType<typeof setTimeout> | null = null;
@@ -702,6 +726,46 @@ try {
 
 
 chrome.runtime.onConnect.addListener((port) => {
+  if (port.name === 'sensiedge-ai') {
+    const senderUrl = port.sender?.url ?? '';
+    const ownPage = port.sender?.id === chrome.runtime.id &&
+      (senderUrl === chrome.runtime.getURL('sidepanel.html') || senderUrl === chrome.runtime.getURL('dashboard.html'));
+    if (!ownPage) {
+      try { port.disconnect(); } catch { /* ignore */ }
+      return;
+    }
+    port.onMessage.addListener((raw: AiPortMessage) => {
+      if (!raw || typeof raw !== 'object') return;
+      if (raw.type === 'AI_CANCEL') {
+        aiService.cancel(raw.requestId);
+        return;
+      }
+      if (raw.type !== 'AI_RUN_STREAM') return;
+      void aiService.run({
+        requestId: raw.requestId,
+        settings: raw.settings,
+        snapshot: raw.snapshot,
+        onToken: (delta, text) => {
+          try {
+            port.postMessage({ type: 'AI_TOKEN', requestId: raw.requestId, delta, text } satisfies AiPortEvent);
+          } catch { /* port closed */ }
+        },
+      }).then((result) => {
+        try {
+          port.postMessage({ type: 'AI_DONE', requestId: raw.requestId, result } satisfies AiPortEvent);
+        } catch { /* port closed */ }
+      }).catch((err: unknown) => {
+        try {
+          port.postMessage({
+            type: 'AI_ERROR',
+            requestId: raw.requestId,
+            error: redactSecrets(err instanceof Error ? err.message : String(err)),
+          } satisfies AiPortEvent);
+        } catch { /* port closed */ }
+      });
+    });
+    return;
+  }
   if (port.name !== 'sensiedge-ui') return;
   const senderUrl = port.sender?.url ?? '';
   const ownPage = port.sender?.id === chrome.runtime.id &&
@@ -891,6 +955,61 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
       .catch((err) => sendResponse({ ok: false, error: String(err) } satisfies RuntimeResponse));
     return true;
   }
+  if (
+    rawMsg.type === 'AI_GET_STATUS' || rawMsg.type === 'AI_SAVE_KEY' ||
+    rawMsg.type === 'AI_REMOVE_KEY' || rawMsg.type === 'AI_TEST_CONNECTION' ||
+    rawMsg.type === 'AI_RUN' || rawMsg.type === 'AI_CANCEL' ||
+    rawMsg.type === 'AI_CLEAR_CACHE'
+  ) {
+    void (async () => {
+      try {
+        if (rawMsg.type === 'AI_CANCEL') {
+          const cancelled = aiService.cancel(rawMsg.requestId);
+          sendResponse({ ok: true, message: cancelled ? 'AI request cancelled.' : 'No active AI request to cancel.' } satisfies RuntimeResponse);
+          return;
+        }
+        if (rawMsg.type === 'AI_SAVE_KEY') {
+          await aiService.saveKey(rawMsg.apiKey, rawMsg.settings);
+          sendResponse({ ok: true, message: 'NVIDIA API key saved.', aiStatus: await aiService.status(rawMsg.settings) } satisfies RuntimeResponse);
+          return;
+        }
+        if (rawMsg.type === 'AI_REMOVE_KEY') {
+          await aiService.removeKey();
+          sendResponse({ ok: true, message: 'NVIDIA API key removed.', aiStatus: await aiService.status(rawMsg.settings) } satisfies RuntimeResponse);
+          return;
+        }
+        if (rawMsg.type === 'AI_CLEAR_CACHE') {
+          await aiService.clearCacheAndUsage();
+          sendResponse({ ok: true, message: 'AI cache and usage cleared.', aiStatus: await aiService.status(rawMsg.settings) } satisfies RuntimeResponse);
+          return;
+        }
+        if (rawMsg.type === 'AI_TEST_CONNECTION') {
+          const tested = await aiService.testConnection(rawMsg.settings);
+          sendResponse({ ok: true, message: tested.message, aiStatus: await aiService.status(rawMsg.settings) } satisfies RuntimeResponse);
+          return;
+        }
+        if (rawMsg.type === 'AI_RUN') {
+          const aiResult = await aiService.run({
+            requestId: rawMsg.requestId,
+            settings: rawMsg.settings,
+            snapshot: rawMsg.snapshot,
+          });
+          sendResponse({ ok: true, aiResult, aiStatus: await aiService.status(rawMsg.settings) } satisfies RuntimeResponse);
+          return;
+        }
+        sendResponse({ ok: true, aiStatus: await aiService.status(rawMsg.settings) } satisfies RuntimeResponse);
+      } catch (err) {
+        const settings = 'settings' in rawMsg ? rawMsg.settings : undefined;
+        sendResponse({
+          ok: false,
+          error: redactSecrets(err instanceof Error ? err.message : String(err)),
+          aiStatus: settings ? await aiService.status(settings).catch(() => undefined) : undefined,
+        } satisfies RuntimeResponse);
+      }
+    })();
+    return true;
+  }
+
   if (rawMsg.type === 'OPEN_DASHBOARD') {
     const url = chrome.runtime.getURL('dashboard.html');
     chrome.tabs.create({ url }, () => {
@@ -1268,6 +1387,10 @@ chrome.runtime.onMessage.addListener((rawMsg: RuntimeRequest, sender, sendRespon
         }
         case 'settings':
           sendResponse({ ok: true, message: await openUiTab('settings'), overlay: status } satisfies RuntimeResponse);
+          return;
+        case 'ai-brief':
+          // Navigation only: overlay/content script never sees the key or calls NVIDIA.
+          sendResponse({ ok: true, message: await openUiTab('dashboard'), overlay: status } satisfies RuntimeResponse);
           return;
         case 'refresh': {
           const symbol = snap.activeUnderlying;
