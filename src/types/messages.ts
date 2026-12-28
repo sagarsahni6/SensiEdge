@@ -17,6 +17,7 @@ import type { JournalEntry, JournalOutcome } from '../engine/journal';
 import type { OverlayAction } from '../engine/overlay-gate';
 import type { AutoOpenStatus, AutoOpenTrigger } from '../engine/auto-open';
 import type { ScannerStatus } from '../engine/scanner-controller';
+import type { AiResult, AiSettings, AiSnapshot, AiStatus } from '../ai/types';
 
 export type { ScannerStatus };
 
@@ -129,15 +130,32 @@ export type RuntimeRequest =
   | { type: 'SET_SCANNER_POOL_SIZE'; poolSize: number }
   | { type: 'CLOSE_MANAGED_TABS' }
   | { type: 'OPEN_DASHBOARD' }
+  | { type: 'AI_GET_STATUS'; settings: AiSettings }
+  | { type: 'AI_SAVE_KEY'; settings: AiSettings; apiKey: string }
+  | { type: 'AI_REMOVE_KEY'; settings: AiSettings }
+  | { type: 'AI_TEST_CONNECTION'; settings: AiSettings }
+  | { type: 'AI_RUN'; requestId: string; settings: AiSettings; snapshot: AiSnapshot }
+  | { type: 'AI_CANCEL'; requestId: string }
+  | { type: 'AI_CLEAR_CACHE'; settings: AiSettings }
   | { type: 'OVERLAY_STATUS' }
   | { type: 'OVERLAY_ACTION'; action: OverlayAction };
 
-export type RuntimeResponse =
+export type RuntimeResponse = (
   | { ok: true; state?: HubStateSnapshot }
   | { ok: true; snapshots?: IntradaySnapshotRow[]; deltas?: SnapshotDeltaWindow[] }
   | { ok: true; blastRows?: BlastSignalLogRow[]; evaluatedCount?: number; hits?: number; hitRatePct?: number | null }
-  | { ok: true; fetched?: boolean; url?: string; message?: string; margin?: ExactMarginResult; blockedStrikes?: string[]; journalEntries?: JournalEntry[]; saved?: number; overlay?: Record<string, unknown>; autoOpen?: AutoOpenStatus; scanner?: ScannerStatus }
-  | { ok: false; error: string; fallbackUrl?: string; scanner?: ScannerStatus };
+  | { ok: true; fetched?: boolean; url?: string; message?: string; margin?: ExactMarginResult; blockedStrikes?: string[]; journalEntries?: JournalEntry[]; saved?: number; overlay?: Record<string, unknown>; autoOpen?: AutoOpenStatus; scanner?: ScannerStatus; aiStatus?: AiStatus; aiResult?: AiResult }
+  | { ok: false; error: string; fallbackUrl?: string; scanner?: ScannerStatus; aiStatus?: AiStatus }
+) & { aiStatus?: AiStatus; aiResult?: AiResult; message?: string };
+
+export type AiPortMessage =
+  | { type: 'AI_RUN_STREAM'; requestId: string; settings: AiSettings; snapshot: AiSnapshot }
+  | { type: 'AI_CANCEL'; requestId: string };
+
+export type AiPortEvent =
+  | { type: 'AI_TOKEN'; requestId: string; delta: string; text: string }
+  | { type: 'AI_DONE'; requestId: string; result: AiResult }
+  | { type: 'AI_ERROR'; requestId: string; error: string };
 
 export interface PortBroadcastMessage {
   type: 'STATE_UPDATE';

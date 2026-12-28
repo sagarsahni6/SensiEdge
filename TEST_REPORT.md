@@ -40,3 +40,32 @@ Manifest permissions: `sidePanel`, `storage`, `tabs`, `notifications`, `alarms`.
 - No real-extension E2E (no Chromium/Playwright harness in sandbox); component tests are SSR smoke + pure-helper tests.
 - Real Sensibull DOM fixtures skipped (3 tests) as above.
 - Performance under a full live 56-symbol feed was not measured; dashboard evaluation is bounded (≤360 candidates/symbol, top 6/symbol, debounced ≥15 s) and scanner concurrency is capped by pool size with stagger/backoff.
+
+
+## NVIDIA NIM AI addendum (2026-12-28)
+
+Branch: `feat/nvidia-nim-ai` from `origin/main` `cccdf50`.
+Environment: local Linux sandbox, Vitest 3.2.7, TypeScript strict, mocked
+NVIDIA fetch (no live NVIDIA call, no user key).
+
+| Check | Result |
+|---|---|
+| Typecheck | Pass, 0 errors |
+| Full test suite | **166 passed / 3 skipped / 169 total, 27 files passed** |
+| Production build | Pass; unpacked extension in `dist/` |
+| Manifest | `optional_host_permissions` is exactly `["https://integrate.api.nvidia.com/*"]`; base permissions unchanged (`sidePanel`, `storage`, `tabs`, `notifications`, `alarms`) |
+| Secret-pattern scan | 0 hits over `dist`, `src`, `public`, `README.md` |
+| Live NVIDIA / Sensibull | **Not run.** Requires Sagar's fresh dedicated key entered in Settings in authenticated Chrome |
+
+Baseline on `cccdf50` before AI work: typecheck pass; Vitest 142 passed /
+3 skipped / 145 total, 25 files. New AI suites: `ai-nim.test.ts` (21 tests:
+client auth/SSE/reasoning-strip, 401/403/404/429/5xx mapping, timeout/abort/
+offline, structured/judge/event parsing, forbidden-field and oversized
+snapshot rejection, injection delimiting, numeric mismatch warnings, secret
+redaction/settings sanitization, permission/key gates, session-key storage,
+cache/usage/budget, JSON repair, model-unavailable fallback, 429 retry,
+multi-agent judge, queue concurrency/cancel, calibration gates, local
+knowledge search) and `ai-security.test.ts` (3 tests: optional-permission-only
+manifest, no key pattern in source/public, content scripts never reference
+NVIDIA endpoint or AI key commands). Skipped tests remain the 3 local-only
+real Sensibull DOM fixture tests.

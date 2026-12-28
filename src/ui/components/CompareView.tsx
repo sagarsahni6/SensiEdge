@@ -6,6 +6,9 @@ import { calculateStrategyCharges } from '../../engine/charges';
 import { fmtInr } from '../utils/format';
 import { timestampWithAge } from '../utils/opportunities';
 import { exportSavedOpportunitiesCsv, triggerDownload } from '../../exports/csv-export';
+import { AiPanel } from './AiPanel';
+import { compareSnapshot, savedCompareSnapshot } from '../../ai/snapshot-builder';
+import { toOpportunityRow, type EnrichedStrategy } from '../utils/opportunities';
 
 function SavedSnapshotCompare() {
   const saved = useAppStore((s) => s.savedOpportunities);
@@ -83,6 +86,16 @@ function SavedSnapshotCompare() {
           </tbody>
         </table>
       )}
+      {selected.length >= 2 && (
+        <div style={{ marginTop: 10 }}>
+          <AiPanel
+            title="Compare with AI (saved snapshots)"
+            buttonLabel="Compare saved with AI"
+            resultKey="ai-compare-saved"
+            snapshot={() => savedCompareSnapshot(selected)}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -95,6 +108,7 @@ export function CompareView() {
   const pinnedIds = useAppStore((s) => s.pinnedStrategyIds);
   const exactMarginById = useAppStore((s) => s.exactMarginByStrategyId);
   const settings = useAppStore((s) => s.settings);
+  const weights = useAppStore((s) => s.filters.weights);
   const togglePin = useAppStore((s) => s.togglePinStrategy);
   const clearPinned = useAppStore((s) => s.clearPinnedStrategies);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
@@ -140,6 +154,17 @@ export function CompareView() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <SavedSnapshotCompare />
+      {pinned.length >= 2 && (
+        <AiPanel
+          title="Compare with AI (pinned strategies)"
+          buttonLabel="Compare pinned with AI"
+          resultKey="ai-compare-pinned"
+          snapshot={() => compareSnapshot(pinned.map((strat) => toOpportunityRow(
+            market?.underlying ?? 'UNKNOWN', strat as unknown as EnrichedStrategy, weights,
+            { dataUpdatedAt: market?.lastUpdatedAt ?? null },
+          )))}
+        />
+      )}
       <div className="card">
         <div className="card-title">
           <span>Overlay Comparison ({pinned.length}/4)</span>

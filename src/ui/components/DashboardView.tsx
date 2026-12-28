@@ -7,6 +7,11 @@ import { generateRankedStrategies } from '../../engine/generator';
 import { classifyRegime } from '../../engine/regime';
 import { liveStatus } from '../../engine/realtime';
 import { fmtInr } from '../utils/format';
+import { AiDashboardCard } from './AiDashboardCard';
+import { AiPanel } from './AiPanel';
+import { strategySnapshot } from '../../ai/snapshot-builder';
+import { reviewRecordFromResult } from '../../ai/review-record';
+import { aiCalibrationReport, aiOverlayScore } from '../../ai/calibration';
 import {
   assignWinnerCategories,
   configuredSymbols,
@@ -115,6 +120,7 @@ export function DashboardView() {
   const toggleCompare = useAppStore((s) => s.toggleCompare);
   const loadStrategyIntoBuilder = useAppStore((s) => s.loadStrategyIntoBuilder);
   const storageError = useAppStore((s) => s.storageError);
+  const aiReviews = useAppStore((s) => s.aiReviews);
   const [showWeights, setShowWeights] = useState(false);
   const [nowMs, setNowMs] = useState(Date.now());
   const lastGenRef = useRef(0);
@@ -256,6 +262,8 @@ export function DashboardView() {
           {storageError}
         </div>
       )}
+
+      <AiDashboardCard />
 
       <section className="card" aria-label="Scanner and market status">
         <div className="card-title">
@@ -496,7 +504,23 @@ export function DashboardView() {
                     <td title={a.roiDenominatorLabel ?? 'margin estimate (ROM)'}>
                       {roi === null || roi === undefined ? '—' : `${roi.toFixed(1)}%`}
                     </td>
-                    <td><strong>{row.breakdown.total.toFixed(0)}</strong></td>
+                    <td><strong>{row.breakdown.total.toFixed(0)}</strong>{(() => {
+                        const review = aiReviews.find((r) => r.opportunityId === row.id);
+                        if (!review) return null;
+                        const overlay = aiOverlayScore({
+                          balancedScore: row.breakdown.total,
+                          aiReviewScore: review.aiReviewScore,
+                          enabled: settings.ai.overlayEnabled,
+                          weightPct: settings.ai.overlayWeightPct,
+                          calibration: aiCalibrationReport(aiReviews),
+                        });
+                        return (
+                          <span className="tag" style={{ marginLeft: 3, fontSize: 8 }}
+                            title={`AI Review separate from Balanced Score${overlay !== null ? `; calibrated overlay display ${overlay}` : ''}`}>
+                            AI {review.aiReviewScore}{overlay !== null ? ` • overlay ${overlay}` : ''}
+                          </span>
+                        );
+                      })()}</td>
                     <td className="pos">{a.isUnlimitedProfit ? 'Unlimited' : fmtInr(a.maxProfit)}</td>
                     <td className="neg">{a.isUnlimitedLoss ? 'Undefined' : fmtInr(a.maxLoss)}</td>
                     <td>{row.regimeLabel}</td>
@@ -613,6 +637,7 @@ function OpportunityDetail({
   onEditInBuilder: () => void;
 }) {
   const setToast = useAppStore((s) => s.setToast);
+  const addAiReview = useAppStore((s) => s.addAiReview);
   const a = row.strategy.analytics;
   const roi = a.roiPct ?? a.romPct;
   return (
@@ -726,6 +751,39 @@ function OpportunityDetail({
         >
           Copy summary (explicit)
         </button>
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
+        <AiPanel
+          title="AI Explainer"
+          buttonLabel="Explain with AI"
+          resultKey={`ai-explain:${row.id}`}
+          snapshot={() => strategySnapshot(row, 'strategy-explainer')}
+          onResult={(result) => {
+            const record = reviewRecordFromResult(row, result);
+            if (record) addAiReview(record);
+          }}
+        />
+        <AiPanel
+          title="AI Critic"
+          buttonLabel="Critique with AI"
+          resultKey={`ai-critic:${row.id}`}
+          snapshot={() => strategySnapshot(row, 'strategy-critic')}
+          onResult={(result) => {
+            const record = reviewRecordFromResult(row, result);
+            if (record) addAiReview(record);
+          }}
+        />
+        <AiPanel
+          title="AI Review — Analyst → Critic → Judge"
+          buttonLabel="Run multi-agent review"
+          resultKey={`ai-review:${row.id}`}
+          snapshot={() => strategySnapshot(row, 'multi-agent-review')}
+          onResult={(result) => {
+            const record = reviewRecordFromResult(row, result);
+            if (record) addAiReview(record);
+          }}
+        />
       </div>
     </section>
   );

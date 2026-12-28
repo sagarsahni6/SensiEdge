@@ -7,6 +7,7 @@ import { setScannerPoolSize } from '../scanner-client';
 import { configuredSymbols, parseSymbolList, timestampWithAge } from '../utils/opportunities';
 import { DraftNumberInput } from './DraftNumberInput';
 import { WeightsEditor } from './WeightsEditor';
+import { AiSettingsCard } from './AiSettingsCard';
 
 const NOTIFICATION_LABELS: Record<keyof NotificationPrefs, string> = {
   staleFeed: 'Stale feed',
@@ -63,6 +64,8 @@ export function SettingsView() {
       {storageError && (
         <div className="card" role="alert" style={{ borderColor: 'var(--danger, #dc2626)' }}>{storageError}</div>
       )}
+
+      <AiSettingsCard />
 
       <WeightsEditor />
 

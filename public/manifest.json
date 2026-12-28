@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SensiEdge \u2014 Sensibull Strategy Generator & Calculator",
   "version": "1.0.0",
-  "description": "Decision-support Sensibull strategy discovery: managed multi-tab scanning, POP/R:R/EV/ROI, balanced ranking. No automated trading.",
+  "description": "Decision-support Sensibull strategy discovery: managed multi-tab scanning, POP/R:R/EV/ROI, balanced ranking, optional NVIDIA NIM AI review. No automated trading.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -85,5 +85,8 @@
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
-  }
+  },
+  "optional_host_permissions": [
+    "https://integrate.api.nvidia.com/*"
+  ]
 }

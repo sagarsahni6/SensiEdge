@@ -17,7 +17,7 @@ SensiEdge is a Manifest V3 Chrome extension for **options strategy discovery and
 - **Market intelligence:** regime label with reasons, conflicting signals and uncertainty. PCR, Max Pain and GEX are context signals with caveats — none is treated as proof of direction or price gravitation.
 - **Backtesting/calibration:** import historical option-chain CSV for walk-forward evaluation (each date sees only that date’s chain; intrinsic settlement at expiry-date spot in the file; charges + slippage deducted; calibration vs out-of-sample segments; Brier/calibration error/POP buckets/by strategy/symbol/regime). Below 30 settled trades results are labelled insufficient-data. The separate spot/ATM-IV tool is explicitly labelled **not a genuine options backtest**.
 - **Floating dock + auto-open:** light-theme floating dock over Sensibull pages with scanner controls and manual Builder action; missing Option Chain/Live Charts/OI pages can auto-open in background tabs when enabled. Builder is never auto-opened.
-- **Local-first:** settings, snapshots, journal and saved opportunities stay in browser storage/IndexedDB. No passwords, cookies or session tokens are stored or transmitted by SensiEdge, and there is no third-party egress. Network calls are to Sensibull domains through your existing browser session.
+- **Local-first:** settings, snapshots, journal and saved opportunities stay in browser storage/IndexedDB. No passwords, cookies or session tokens are stored or transmitted by SensiEdge. Network calls are to Sensibull domains through your existing browser session, plus optional NVIDIA NIM AI calls (off by default) described below.
 
 ## Install in Chrome (Load unpacked)
 
@@ -93,3 +93,51 @@ Audit/architecture/security documents: `AUDIT_REPORT.md`, `EXISTING_ARCHITECTURE
 ## License
 
 [MIT](LICENSE)
+
+
+## Optional NVIDIA NIM AI (no backend, off by default)
+
+SensiEdge can optionally use NVIDIA NIM hosted models for explanation and
+critique. There is no SensiEdge backend: when you enable AI in Settings and
+grant the optional `https://integrate.api.nvidia.com/*` host permission, the
+extension service worker calls NVIDIA's OpenAI-compatible chat-completions
+endpoint directly with a key you enter yourself.
+
+- **Deterministic math stays in charge.** POP, Reward:Risk, EV, ROI, Greeks,
+  freshness, liquidity and balanced ranking are computed locally. AI explains,
+  critiques, compares and synthesizes; the separate AI Review score does not
+  change balanced ranking in v1. An optional AI overlay display score is off
+  by default and locked until at least 30 closed AI reviews calibrate better
+  than a 0.25 Brier score.
+- **Features:** Market Brief, Ask SensiEdge, Strategy Explainer, AI Critic,
+  Analyst → Critic → Judge multi-agent review, Compare with AI, Journal Coach,
+  Backtest Analyst, event/notes structured extraction, voice brief
+  (`speechSynthesis`), and deterministic local knowledge search over journal /
+  AI reviews / saved snapshots / built-in docs. Local search was chosen over
+  NIM embeddings for v1: no extra egress, no embedding-model dependency, and
+  it works offline on a small corpus.
+- **Key handling:** use a **fresh dedicated NVIDIA key**; never reuse an
+  exposed key. The key is entered in a password field in Settings, stored
+  session-only by default (`chrome.storage.session`), optionally remembered on
+  this device (`chrome.storage.local`), never synced, exported, logged, put in
+  prompts, or committed. Content scripts and the Sensibull-page overlay never
+  see the key and never call NVIDIA; the overlay AI Brief button only opens
+  SensiEdge.
+- **Data sent:** minimized snapshots only (symbol/regime/candidate metrics),
+  with payload preview before sending. Cookies, session tokens, device ID,
+  account identity, positions and full raw option chains are never sent by
+  default. Pasted/imported notes are treated as untrusted data, not
+  instructions. AI output is validated structured JSON where applicable,
+  numerically cross-checked against deterministic facts, and rendered as text.
+- **Controls:** per-feature toggles, daily call/token budgets, usage display,
+  cache, queue/cancel/timeout, clear AI cache/history, auto-brief and
+  auto-review-top-5 off by default. If AI fails (no key, permission revoked,
+  401/403/404/429/5xx, timeout, offline, invalid JSON), deterministic
+  SensiEdge keeps working and the error is shown honestly.
+- **Models:** presets verified on official build.nvidia.com model pages on
+  2026-12-28: fast `nvidia/nemotron-3.5-lightning-30b-a3b`, reasoning
+  `nvidia/nemotron-3-ultra-550b-a55b`, fallback
+  `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, small
+  `nvidia/nemotron-3.5-bolt-e4b`. Catalog availability can change; a custom
+  model ID field and model-unavailable fallback are provided. Live availability
+  for your key is only proven by Settings → Test connection.

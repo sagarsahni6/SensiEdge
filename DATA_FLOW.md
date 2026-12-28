@@ -74,3 +74,37 @@ Rules: never mix symbols/expiries; unavailable fields stay unavailable; stale
 data is labelled and excluded from ranked winners with reason rather than
 hidden or renewed; auth/CAPTCHA/rate-limit responses pause/back off and ask the
 user to act manually; unrelated tabs are never closed or navigated.
+
+
+## Optional NVIDIA NIM AI flow (2026-12-28)
+
+```text
+Side panel / dashboard (AI off by default)
+  build minimized AiSnapshot locally (candidate/market/journal/backtest summary)
+  payload preview available before sending
+        | chrome.runtime AI_RUN / sensiedge-ai Port (own pages only)
+        v
+Service worker AiService
+  settings + feature toggle + permission contains() + key presence checks
+  budget reservation, queue (concurrency 1-2), cache by
+    snapshot hash + feature + model + prompt version
+  versioned prompt: deterministic facts + delimited untrusted text
+        | POST https://integrate.api.nvidia.com/v1/chat/completions
+        | Authorization: Bearer <user-entered key, service worker only>
+        v
+NVIDIA NIM hosted model
+        | streamed text (Brief/Ask) or structured JSON (reviews/events)
+        v
+Service worker validation
+  JSON parse/sanitize, one repair retry, numeric cross-check warnings,
+  usage accounting, cache store, redacted errors
+        v
+UI renders text only; AI Review stored locally with snapshot hash/model/
+prompt/verdict; journal close can link outcome for calibration.
+```
+
+Never sent by default: cookies, session tokens, device ID, account identity,
+broker credentials, positions, full raw option chains. Content scripts and the
+Sensibull overlay never see the key; overlay AI Brief only opens SensiEdge.
+Local knowledge search runs entirely on-device over journal/AI reviews/saved
+snapshots/built-in docs (no NIM embeddings in v1).

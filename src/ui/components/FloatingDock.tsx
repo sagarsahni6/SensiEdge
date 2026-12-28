@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  ChevronDown, LayoutGrid, Pause, Play, Radar, RefreshCw, Settings, Trophy, Wrench,
+  ChevronDown, LayoutGrid, Pause, Play, Radar, RefreshCw, Settings, Sparkles, Trophy, Wrench,
 } from 'lucide-react';
 import { getActiveMarket, useAppStore } from '../../store/useAppStore';
 import { liveStatus } from '../../engine/realtime';
@@ -136,6 +136,7 @@ export function FloatingDock() {
             })}
             {btn('Dashboard', <Radar size={11} aria-hidden="true" />, () => setActiveTab('dashboard'))}
             {btn('Top picks', <Trophy size={11} aria-hidden="true" />, () => setActiveTab('dashboard'))}
+            {btn('AI Brief', <Sparkles size={11} aria-hidden="true" />, () => setActiveTab('dashboard'))}
             {btn('Refresh', <RefreshCw size={11} aria-hidden="true" />, async () => {
               const ensured = await ensurePages({ trigger: 'refresh', underlying: market?.underlying });
               chrome.runtime.sendMessage({ type: 'GET_STATE' }, (resp) => {
