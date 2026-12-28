@@ -1,11 +1,10 @@
 import type { BuilderCapturedLeg, FiiDiiSummary, InstrumentType, SensibullPageKind } from '../../types/market';
 import type { BridgeIngestEvent } from '../../types/messages';
-import { guessLotSize, parseCompactNumber, parseSensibullExpiry, parseSpotHeader } from './utils';
+import { parseCompactNumber, parseSensibullExpiry, parseSpotHeader } from './utils';
 
 /**
  * Extensible fallback parsers for additional Sensibull pages:
  * - option-strategy-builder (margin & legs)
- * - positions / virtual-portfolios (open legs)
  * - fii-dii-data (net institutional flows)
  * - multi-straddle-strangle, iv-chart, futures-options-data, screener
  */
@@ -16,6 +15,7 @@ export function parseExtrasDom(
   ts = Date.now(),
 ): BridgeIngestEvent | null {
   const { underlying, spot, spotChangePct } = parseSpotHeader(doc);
+  if (!underlying) return null;
   const text = (doc.body?.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ');
 
   if (page === 'option-strategy-builder') {
@@ -33,23 +33,6 @@ export function parseExtrasDom(
       spotPrice: spot,
       spotChangePct,
       builderState: { legs, exactMargin, updatedAt: ts },
-      ts,
-    };
-  }
-
-  if (page === 'positions') {
-    const legs = parseOptionLegRows(text, underlying);
-    if (legs.length === 0) return null;
-    return {
-      type: 'INGEST',
-      page,
-      url: pageUrl,
-      title: doc.title,
-      source: 'DOM',
-      underlying,
-      spotPrice: spot,
-      spotChangePct,
-      positions: legs,
       ts,
     };
   }
@@ -117,7 +100,7 @@ function parseOptionLegRows(text: string, fallbackUnderlying: string): BuilderCa
       instrumentType,
       action,
       lots,
-      lotSize: guessLotSize(fallbackUnderlying),
+      lotSize: 0,
       entryPrice: 0,
     });
   }

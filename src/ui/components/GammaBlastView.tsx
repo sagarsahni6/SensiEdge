@@ -112,7 +112,7 @@ export function GammaBlastView() {
           </span>
           <div style={{ display: 'flex', gap: 4 }}>
             <span className={`tag ${phaseClass}`}>{report.phase.replace('_', ' ')}</span>
-            <button className="btn btn-xs" onClick={refreshData}><RefreshCw size={10} /></button>
+            <button className="btn btn-xs" aria-label="Refresh gamma blast data" onClick={refreshData}><RefreshCw size={10} /></button>
           </div>
         </div>
 
@@ -127,7 +127,7 @@ export function GammaBlastView() {
             <strong className={report.direction === 'UP' ? 'pos' : report.direction === 'DOWN' ? 'neg' : ''}>
               {report.direction}
             </strong>
-            <span className="dim" style={{ fontSize: 9 }}>Proj ±{report.projectedMovePts} pts</span>
+            <span className="dim" style={{ fontSize: 9 }}>Proj {report.projectedMovePts === null ? 'unavailable' : `±${report.projectedMovePts} pts`}</span>
           </div>
           <div className="kpi-pill" style={{ flexDirection: 'column', alignItems: 'flex-start', padding: 6 }}>
             <span className="kpi-label">Zero-Gamma Flip</span>
@@ -144,15 +144,15 @@ export function GammaBlastView() {
         {/* 6-Factor Confluence Bars */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           {report.factors.map((f) => {
-            const color = f.score >= 72 ? 'var(--bull)' : f.score >= 50 ? 'var(--warn)' : 'var(--text-dim)';
+            const color = f.score === null ? 'var(--text-dim)' : f.score >= 72 ? 'var(--bull)' : f.score >= 50 ? 'var(--warn)' : 'var(--text-dim)';
             return (
               <div key={f.name} style={{ fontSize: 10.5 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
                   <span><strong>{f.name}</strong> <span className="dim">({f.weightPct}%)</span></span>
-                  <span className="mono">{f.score}/100</span>
+                  <span className="mono">{f.score === null ? 'unavailable' : `${f.score}/100`}</span>
                 </div>
                 <div className="meter-track">
-                  <div className="meter-fill" style={{ width: `${f.score}%`, background: color }} />
+                  <div className="meter-fill" style={{ width: `${f.score ?? 0}%`, background: color }} />
                 </div>
                 <div className="dim" style={{ fontSize: 9.5, marginTop: 1 }}>{f.detail}</div>
               </div>

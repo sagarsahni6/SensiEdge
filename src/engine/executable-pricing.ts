@@ -112,7 +112,7 @@ export function suggestedLimitPrice(
   return roundToTick(Math.max(c.bid as number, mid - tick), tick);
 }
 
-export interface BasketExecutionQuality {
+export interface QuoteExecutionQuality {
   grade: 'A' | 'B' | 'C' | 'D' | 'F' | 'N/A';
   /** % of legs with a real two-sided quote. */
   executableCoveragePct: number;
@@ -122,7 +122,7 @@ export interface BasketExecutionQuality {
   label: string;
 }
 
-export function basketExecutionQuality(legs: StrategyLeg[]): BasketExecutionQuality {
+export function quoteExecutionQuality(legs: StrategyLeg[]): QuoteExecutionQuality {
   if (legs.length === 0) {
     return { grade: 'N/A', executableCoveragePct: 0, avgSpreadPct: null, slippageInr: 0, label: 'No legs' };
   }
@@ -136,7 +136,7 @@ export function basketExecutionQuality(legs: StrategyLeg[]): BasketExecutionQual
     if (l.priceSource !== 'EXECUTABLE' || l.midPrice == null) return s;
     return s + Math.abs(l.entryPrice - l.midPrice) * l.lots * l.lotSize;
   }, 0);
-  let grade: BasketExecutionQuality['grade'] = 'N/A';
+  let grade: QuoteExecutionQuality['grade'] = 'N/A';
   if (avgSpread !== null) {
     if (coverage < 100) grade = avgSpread <= 3 ? 'C' : 'D';
     else if (avgSpread <= 1.5) grade = 'A';
@@ -157,3 +157,6 @@ export function basketExecutionQuality(legs: StrategyLeg[]): BasketExecutionQual
     label,
   };
 }
+
+/** @deprecated Use quoteExecutionQuality. */
+export type BasketExecutionQuality = QuoteExecutionQuality;

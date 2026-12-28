@@ -14,8 +14,7 @@ interface OverlayStatus {
   live: boolean;
   builderEnabled: boolean;
   builderReason: string;
-  alertsPaused: boolean;
-  killSwitchBlocked: boolean;
+  scanner?: { state: string; configuredCount: number; scannedCount: number; staleCount: number; failedCount: number; poolSize: number; message?: string };
   scan: { scanning: boolean; done: number; total: number };
   autoOpen?: {
     mode: string;
@@ -99,7 +98,7 @@ function mount(): void {
           <button data-action="refresh" aria-label="Refresh and resync data" title="Refresh / resync">${icon('refresh')} Refresh</button>
           <button data-action="open-suite" aria-label="Open 3 Sensibull tabs" title="Open Option Chain + Live Charts + OI">${icon('tabs')} 3 Tabs</button>
           <button data-action="open-builder" data-builder aria-label="Open selected strategy in Sensibull Builder" title="Builder (gated)">${icon('builder')} Builder</button>
-          <button data-action="toggle-alerts-pause" data-pause aria-label="Pause or resume alerts" title="Pause/resume alerts + kill switch">${icon('pause')} <span data-pause-label>Pause</span></button>
+          <button data-action="pause-scan" data-pause aria-label="Pause or resume scanner" title="Pause/resume managed scanner">${icon('pause')} <span data-pause-label>Pause</span></button>
           <button data-action="open-missing" aria-label="Open missing important Sensibull pages now" title="Open missing pages now (background, deduped)">${icon('tabs')} Missing</button>
           <button data-action="settings" aria-label="Open SensiEdge settings" title="Settings">${icon('settings')} Settings</button>
         </div>
@@ -207,20 +206,24 @@ function mount(): void {
           : ao.missingLabels.length > 0
             ? ` • Auto-open ON, missing ${ao.missingLabels.join(', ')}`
             : ' • Auto-open ON';
-    statusEl.textContent = st.label + aoText + (st.killSwitchBlocked ? ' • KILL SWITCH' : '') + (st.alertsPaused ? ' • alerts paused' : '');
+    const scannerText = st.scanner ? ` • Scanner ${st.scanner.state} ${st.scanner.scannedCount}/${st.scanner.configuredCount} pool ${st.scanner.poolSize}` : '';
+    statusEl.textContent = st.label + aoText + scannerText;
     statusEl.title = ao?.lastError ?? ao?.lastMessage ?? '';
     dot.className = `dot ${st.live ? 'live' : 'stale'}`;
     builderBtn.disabled = !st.builderEnabled;
     builderBtn.title = st.builderReason;
-    pauseLabel.textContent = st.alertsPaused ? 'Resume' : 'Pause';
-    if (st.scan.scanning) {
-      scanLabel.textContent = `${st.scan.done}/${st.scan.total} ✕`;
-      scanBtn.dataset.action = 'cancel-scan';
-      scanBtn.title = 'Cancel scan';
+    const paused = st.scanner?.state === 'paused' || st.scanner?.state === 'auth_required';
+    pauseLabel.textContent = paused ? 'Resume' : 'Pause';
+    const pauseBtn = shadow.querySelector('[data-pause]') as HTMLButtonElement | null;
+    if (pauseBtn) pauseBtn.dataset.action = paused ? 'resume-scan' : 'pause-scan';
+    if (st.scanner?.state === 'running') {
+      scanLabel.textContent = `${st.scanner.scannedCount}/${st.scanner.configuredCount} ■`;
+      scanBtn.dataset.action = 'stop-scan';
+      scanBtn.title = 'Stop managed scanner';
     } else {
       scanLabel.textContent = 'Scan';
       scanBtn.dataset.action = 'scan-universe';
-      scanBtn.title = 'Scan all indices + top F&O stocks';
+      scanBtn.title = 'Open dashboard to start managed universe scan';
     }
   };
 
@@ -234,8 +237,8 @@ function mount(): void {
       window.clearInterval(pollId);
       return;
     }
-    void poll();
-  }, 2000);
+    if (!document.hidden) void poll();
+  }, 10000);
 
   shadow.querySelectorAll<HTMLButtonElement>('button[data-action]').forEach((btn) => {
     btn.addEventListener('click', async () => {

@@ -70,5 +70,17 @@ export function IvTermChart({ term, height = 180 }: IvTermChartProps) {
     );
   }, [term ]);
 
-  return <div ref={ref} style={{ width: '100%', height }} />;
+  if (term.points.length === 0) {
+    return (
+      <div role="img" aria-label={`IV term structure, ${term.points.length} expiries` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
+        No chart data yet.
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div ref={ref} role="img" aria-label={`IV term structure, ${term.points.length} expiries`} style={{ width: '100%', height }} />
+      <div className="dim" style={{ fontSize: 9.5 }}>{`IV term structure, ${term.points.length} expiries`}</div>
+    </div>
+  );
 }

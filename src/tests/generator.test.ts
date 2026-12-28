@@ -4,7 +4,7 @@ import { DEFAULT_CHARGES_CONFIG } from '../engine/charges';
 import { generateRankedStrategies } from '../engine/generator';
 import { DEFAULT_MARGIN_CONFIG } from '../engine/margin';
 import { DEFAULT_PRICING_CONFIG } from '../engine/payoff';
-import { DEFAULT_FILTERS } from '../store/useAppStore';
+import { DEFAULT_GENERATOR_FILTERS as DEFAULT_FILTERS } from '../engine/generator';
 import type { ExpiryChainData, OptionContract, UnderlyingMarketState } from '../types/market';
 
 function buildSyntheticChain(expiry: string, T: number, forward: number, atmIv: number, baseStrike = 25300): ExpiryChainData {
@@ -89,7 +89,7 @@ function makeMarket(): UnderlyingMarketState {
 describe('Strategy Generator & Ranker', () => {
   const nowMs = Date.UTC(2026, 11, 24, 10, 0, 0);
 
-  it('skips illiquid strikes and enforces hard maxLoss/POP/leg constraints', () => {
+  it('explicit user filters only: illiquid/maxLoss/POP/leg constraints when set', () => {
     const market = makeMarket();
     const res = generateRankedStrategies({
       market,

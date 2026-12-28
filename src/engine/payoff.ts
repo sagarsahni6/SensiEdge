@@ -13,7 +13,7 @@ import { calculateStrategyCharges } from './charges';
 import { computeDaysToExpiry, computeYearsBetween, computeYearsToExpiry } from './dte';
 import { buildImpliedDistribution, buildLognormalDistribution } from './implied-pdf';
 import { estimateStrategyMargin } from './margin';
-import { basketExecutionQuality } from './executable-pricing';
+import { quoteExecutionQuality } from './executable-pricing';
 import { buildExpiryVolSmile, queryVolAtScenario, type ExpiryVolSmile } from './vol-surface';
 
 export const DEFAULT_PRICING_CONFIG: PricingConfig = {
@@ -177,6 +177,57 @@ export function findBreakevens(points: Array<{ spot: number; pnl: number }>): nu
   return bes;
 }
 
+/** Liquidity score from quote coverage/spread, OI, volume and quote age.
+ *  Missing components are excluded and weights renormalized; with fewer
+ *  than two measurable components the score is unavailable (null). */
+export function computeLiquidityScore(
+  legs: StrategyLeg[],
+  nowMs: number,
+): { score: number | null; notes: string[] } {
+  const notes: string[] = [];
+  if (legs.length === 0) return { score: null, notes: ['No legs.'] };
+  const clamp100 = (v: number) => Math.max(0, Math.min(100, v));
+  const components: Array<{ weight: number; value: number }> = [];
+
+  const execLegs = legs.filter((l) => l.priceSource === 'EXECUTABLE' && l.spreadPct != null);
+  const coverage = (execLegs.length / legs.length) * 100;
+  components.push({ weight: 25, value: coverage });
+  if (execLegs.length > 0) {
+    const avgSpread = execLegs.reduce((sum, l) => sum + (l.spreadPct as number), 0) / execLegs.length;
+    components.push({ weight: 30, value: clamp100(100 - avgSpread * 6) });
+  } else {
+    notes.push('Spread component unavailable (no bid/ask); liquidity partly unverified.');
+  }
+  const oiLegs = legs.filter((l) => l.oi !== undefined && l.oi !== null);
+  if (oiLegs.length > 0) {
+    const avg = oiLegs.reduce((sum, l) => {
+      const lotsEq = (l.oi as number) / Math.max(1, l.lotSize);
+      return sum + clamp100((Math.log10(lotsEq + 1) / 5) * 100);
+    }, 0) / oiLegs.length;
+    components.push({ weight: 20, value: avg });
+  } else notes.push('OI component unavailable.');
+  const volLegs = legs.filter((l) => l.volume !== undefined && l.volume !== null);
+  if (volLegs.length > 0) {
+    const avg = volLegs.reduce((sum, l) => {
+      const lotsEq = (l.volume as number) / Math.max(1, l.lotSize);
+      return sum + clamp100((Math.log10(lotsEq + 1) / 4) * 100);
+    }, 0) / volLegs.length;
+    components.push({ weight: 15, value: avg });
+  } else notes.push('Volume component unavailable.');
+  const ageLegs = legs.filter((l) => l.quoteUpdatedAt && l.quoteUpdatedAt > 0);
+  if (ageLegs.length > 0) {
+    const avgAgeSec =
+      ageLegs.reduce((sum, l) => sum + Math.max(0, (nowMs - (l.quoteUpdatedAt as number)) / 1000), 0) /
+      ageLegs.length;
+    components.push({ weight: 10, value: clamp100(100 - Math.max(0, avgAgeSec - 30) * 0.5) });
+  } else notes.push('Quote-age component unavailable (no quote timestamp).');
+
+  if (components.length < 2) return { score: null, notes };
+  const wSum = components.reduce((sum, c) => sum + c.weight, 0);
+  const score = components.reduce((sum, c) => sum + c.value * c.weight, 0) / wSum;
+  return { score: Math.round(score * 10) / 10, notes };
+}
+
 export function analyzeStrategy(
   legs: StrategyLeg[],
   spotRef: number,
@@ -197,6 +248,8 @@ export function analyzeStrategy(
     smilesByExpiry?: Record<string, ExpiryVolSmile>;
     curvePoints?: number;
     skipGreekCurve?: boolean;
+    dataUpdatedAt?: number;
+    stale?: boolean;
   },
 ): StrategyAnalytics {
   const nowMs = opts?.nowMs ?? Date.now();
@@ -276,12 +329,20 @@ export function analyzeStrategy(
   );
 
   const nearestAtmLeg = legs.length
-    ? [...legs].sort((a, b) => Math.abs(a.strike - safeSpot) - Math.abs(b.strike - safeSpot))[0]
+    ? [...legs].sort((a, b) => Math.abs(a.strike - safeFwd) - Math.abs(b.strike - safeFwd))[0]
     : null;
-  const atmIv =
-    sanitizeIv(opts?.atmIvOverride) ??
-    sanitizeIv(nearestAtmLeg?.iv) ??
-    0.14;
+  const marketAtmIv = sanitizeIv(opts?.atmIvOverride);
+  const legIv = nearestAtmLeg && nearestAtmLeg.ivSource !== 'UNAVAILABLE'
+    ? sanitizeIv(nearestAtmLeg.iv)
+    : null;
+  // 14% is an explicit modelling assumption when no market IV exists;
+  // it is labelled ASSUMED everywhere it surfaces, never presented as data.
+  const atmIv = marketAtmIv ?? legIv ?? 0.14;
+  const anyAssumedIv =
+    marketAtmIv === null &&
+    (legIv === null || legs.some((l) => l.ivSource === 'ASSUMED' || l.ivSource === 'UNAVAILABLE'));
+  const ivSource: StrategyAnalytics['ivSource'] =
+    legs.length === 0 ? 'UNAVAILABLE' : anyAssumedIv ? 'ASSUMED' : 'MARKET';
   const sigma = Math.max(0.05, Math.min(2.0, atmIv));
   const stdMove = sigma * Math.sqrt(tEval);
   const minStrike = legs.length > 0 ? Math.min(...legs.map((l) => l.strike)) : safeSpot * 0.9;
@@ -394,9 +455,102 @@ export function analyzeStrategy(
 
   const riskReward =
     maxProfit !== null && maxLoss !== null && maxLoss > 0 ? maxProfit / maxLoss : null;
-  const romPct =
-    maxProfit !== null && margin.estimated > 0 ? (maxProfit / margin.estimated) * 100 : null;
+  const rewardRiskLabel =
+    riskReward !== null
+      ? `${riskReward.toFixed(2)} : 1 (finite max profit / defined max loss)`
+      : isUnlimitedProfit && !isUnlimitedLoss
+        ? 'Unbounded max profit / defined max loss — Reward:Risk is not a finite number'
+        : !isUnlimitedProfit && isUnlimitedLoss
+          ? 'Finite max profit / undefined (unlimited) max loss — Reward:Risk unavailable, not infinity'
+          : isUnlimitedProfit && isUnlimitedLoss
+            ? 'Unbounded max profit and undefined max loss — Reward:Risk unavailable'
+            : 'Reward:Risk unavailable (model max loss is zero or negative)';
+  // ROI denominator: defined max loss when it exists, otherwise a
+  // labelled margin estimate, otherwise unavailable. Never capital.
+  const roiDenominator =
+    maxLoss !== null && maxLoss > 0
+      ? maxLoss
+      : margin.estimated > 0
+        ? margin.estimated
+        : null;
+  const roiDenominatorLabel =
+    maxLoss !== null && maxLoss > 0
+      ? 'defined max loss (1 base lot, incl. charges)'
+      : margin.estimated > 0
+        ? `margin estimate (${margin.source}; max loss undefined)`
+        : 'unavailable (no defined max loss or margin estimate)';
+  const roiPct =
+    maxProfit !== null && roiDenominator !== null && roiDenominator > 0
+      ? (maxProfit / roiDenominator) * 100
+      : null;
+  // romPct is retained for compatibility and now aliases roiPct; UI must
+  // label it with roiDenominatorLabel, not as return on margin/capital.
+  const romPct = roiPct;
   const thetaGammaRatio = Math.abs(netGamma) > 1e-8 ? netTheta / Math.abs(netGamma) : null;
+
+  const expectedValueInr =
+    Math.exp(-pricing.riskFreeRate * tEval) * activeEv +
+    netPremium * (1 - Math.exp(-pricing.riskFreeRate * tEval));
+  const expectedRoiPct =
+    roiDenominator !== null && roiDenominator > 0
+      ? (expectedValueInr / roiDenominator) * 100
+      : null;
+
+  const execQuality = quoteExecutionQuality(legs);
+  const quoteQuality: StrategyAnalytics['quoteQuality'] =
+    legs.length === 0
+      ? 'UNAVAILABLE'
+      : execQuality.executableCoveragePct >= 100
+        ? 'EXECUTABLE'
+        : execQuality.executableCoveragePct > 0
+          ? 'PARTIAL'
+          : 'LTP_ONLY';
+  const liquidity = computeLiquidityScore(legs, nowMs);
+  const dataUpdatedAt =
+    opts?.dataUpdatedAt ??
+    legs.reduce<number | undefined>(
+      (min, l) => (l.dataUpdatedAt ? (min === undefined ? l.dataUpdatedAt : Math.min(min, l.dataUpdatedAt)) : min),
+      undefined,
+    );
+  const stale = opts?.stale ?? false;
+  const smilePoints = evalSmile?.points.length ?? 0;
+  const popConfidence: StrategyAnalytics['popConfidence'] =
+    legs.length === 0
+      ? 'UNAVAILABLE'
+      : ivSource === 'ASSUMED' || quoteQuality === 'LTP_ONLY' || stale
+        ? 'LOW'
+        : impDist.model === 'PDF' && smilePoints >= 12 && quoteQuality === 'EXECUTABLE'
+          ? 'HIGH'
+          : 'MEDIUM';
+  const dataQuality: StrategyAnalytics['dataQuality'] =
+    legs.length === 0
+      ? 'UNAVAILABLE'
+      : stale || quoteQuality === 'LTP_ONLY'
+        ? 'LOW'
+        : quoteQuality === 'EXECUTABLE' && ivSource === 'MARKET'
+          ? 'HIGH'
+          : 'MEDIUM';
+  const popModelLabel =
+    impDist.model === 'PDF'
+      ? 'Risk-neutral implied PDF (Breeden-Litzenberger), complete-payoff POP'
+      : 'Risk-neutral lognormal (Black-76 forward/IV), complete-payoff POP';
+  const horizonLabel = isMultiExpiry
+    ? `Evaluated at nearest expiry ${evalExpiry}; far legs valued by Black-76 at that horizon, not held to their own expiry.`
+    : `Evaluated at expiry ${evalExpiry}.`;
+  const popAssumptions = [
+    `Terminal distribution centred on forward ${Math.round(safeFwd)} (spot ${Math.round(safeSpot)}), ATM IV ${(sigma * 100).toFixed(1)}%${ivSource === 'ASSUMED' ? ' (assumed — no market IV captured)' : ''}.`,
+    horizonLabel,
+    'POP/EV integrate the complete payoff after modelled charges; entry at executable bid/ask when captured, otherwise LTP.',
+  ];
+  const popLimitations = [
+    'Risk-neutral POP is not a real-world win probability and is uncalibrated unless journal history (>=30 closed) says otherwise.',
+    ...(impDist.diagnostics?.fallbackReason ? [impDist.diagnostics.fallbackReason] : []),
+    ...(quoteQuality !== 'EXECUTABLE'
+      ? ['Quotes are not fully executable; spreads/slippage may differ from LTP-based entry.']
+      : []),
+    ...(stale ? ['Underlying chain data is stale; metrics are labelled, not live.'] : []),
+    charges.exitBasis ?? '',
+  ].filter(Boolean);
 
   const baseRefLotQty = legs[0]?.lotSize || 1;
   return {
@@ -414,11 +568,33 @@ export function analyzeStrategy(
     expectedMove2Sd: impDist.expectedMove2Sd,
     // Present-value EV: discount expiry P&L so a model-priced trade shows
     // EV ~= -charges instead of +rT x premium (risk-neutral POP/EV basis).
-    expectedValue:
-      Math.exp(-pricing.riskFreeRate * tEval) * activeEv +
-      netPremium * (1 - Math.exp(-pricing.riskFreeRate * tEval)),
+    expectedValue: expectedValueInr,
     riskReward,
+    rewardRiskLabel,
     romPct,
+    roiPct,
+    expectedRoiPct,
+    roiDenominator,
+    roiDenominatorLabel,
+    popModelLabel,
+    popConfidence,
+    dataQuality,
+    popAssumptions,
+    popLimitations,
+    liquidityScore: liquidity.score,
+    liquidityNotes: liquidity.notes,
+    quoteQuality,
+    ivSource,
+    popDataUpdatedAt: dataUpdatedAt,
+    horizonLabel,
+    expectedValueLabel:
+      'Distribution expected value after modelled charges (risk-neutral, 1 base lot); not a profit forecast.',
+    maxLossLabel: isUnlimitedLoss
+      ? 'Undefined (unlimited) max loss — display only, not excluded'
+      : `Defined max loss ₹${Math.round(maxLoss ?? 0).toLocaleString('en-IN')} (1 base lot, incl. charges)`,
+    maxProfitLabel: isUnlimitedProfit
+      ? 'Unbounded max profit'
+      : `Max profit ₹${Math.round(maxProfit ?? 0).toLocaleString('en-IN')} (1 base lot, incl. charges)`, 
     netGreeks: {
       delta: netDelta,
       gamma: netGamma,
@@ -441,7 +617,7 @@ export function analyzeStrategy(
     daysToEvalExpiry: daysToEval,
     spotRef: safeSpot,
     forwardRef: safeFwd,
-    execution: basketExecutionQuality(legs),
+    execution: execQuality,
   };
 }
 

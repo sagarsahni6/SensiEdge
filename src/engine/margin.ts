@@ -10,10 +10,34 @@ export const DEFAULT_MARGIN_CONFIG: MarginConfig = {
   manualOverride: null,
 };
 
+function signedQty(leg: StrategyLeg): number {
+  return (leg.action === 'BUY' ? 1 : -1) * leg.lots * leg.lotSize;
+}
+
+/** Gross intrinsic P&L (INR) if every leg settled at `spot`. */
+function intrinsicPnlAt(legs: StrategyLeg[], spot: number): number {
+  let total = 0;
+  for (const leg of legs) {
+    const intrinsic =
+      leg.optionType === 'CE' ? Math.max(0, spot - leg.strike) : Math.max(0, leg.strike - spot);
+    total += (intrinsic - leg.entryPrice) * signedQty(leg);
+  }
+  return total;
+}
+
 /**
- * Calibrated local SPAN + Exposure + Hedge-Benefit estimator.
- * Overridden transparently when exact margin is captured from Sensibull Builder (`BUILDER`)
- * or edited by the user (`MANUAL`).
+ * Capital/margin estimator, labelled EST unless an exact Builder/manual
+ * figure is supplied. Conventions:
+ * - Long-only and net-debit defined structures: capital is the premium
+ *   paid (max loss), never a width-based span figure.
+ * - Net-credit defined structures: width minus credit (structural max
+ *   loss) plus the configured residual buffer.
+ * - Undefined structures: scenario loss at a +/-(SPAN+ELM) shock plus
+ *   any naked tail left after a hedge leg expires (reverse calendar).
+ * - Calendars/diagonals: net debit plus adverse strike width; the far
+ *   long leg is real cover only while it outlives the short leg.
+ * This is an estimate for ROI denominators and display, not an
+ * exchange margin file and never a rejection filter.
  */
 export function estimateStrategyMargin(
   legs: StrategyLeg[],
@@ -25,142 +49,141 @@ export function estimateStrategyMargin(
 ): MarginEstimate {
   if (cfg.manualOverride && cfg.manualOverride > 0) {
     return {
-      estimated: cfg.manualOverride,
-      source: 'MANUAL',
-      spanApprox: cfg.manualOverride,
-      exposureApprox: 0,
-      hedgeBenefit: 0,
-      peakRisk: cfg.manualOverride,
+      estimated: cfg.manualOverride, source: 'MANUAL',
+      spanApprox: cfg.manualOverride, exposureApprox: 0, hedgeBenefit: 0,
+      peakRisk: cfg.manualOverride, label: 'Manual margin override supplied by user.',
     };
   }
-
   if (builderExactMargin && builderExactMargin > 0) {
     return {
-      estimated: builderExactMargin,
-      source: exactSource,
-      spanApprox: builderExactMargin,
-      exposureApprox: 0,
-      hedgeBenefit: 0,
+      estimated: builderExactMargin, source: exactSource,
+      spanApprox: builderExactMargin, exposureApprox: 0, hedgeBenefit: 0,
       peakRisk: builderExactMargin,
+      label: exactSource === 'BUILDER' ? 'Exact margin captured from Sensibull Builder.' : 'Exact margin (V4).',
     };
   }
-
   if (legs.length === 0) {
-    return { estimated: 0, source: 'EST', spanApprox: 0, exposureApprox: 0, hedgeBenefit: 0, peakRisk: 0 };
+    return { estimated: 0, source: 'EST', spanApprox: 0, exposureApprox: 0, hedgeBenefit: 0, peakRisk: 0, label: 'No legs.' };
   }
 
   const spanPct = isIndex ? cfg.indexSpanPct : cfg.stockSpanPct;
   const elmPct = isIndex ? cfg.indexElmPct : cfg.stockElmPct;
+  const fwd = forwardRef > 0 ? forwardRef : Math.max(...legs.map((l) => l.strike));
 
   let longPremium = 0;
   let shortPremium = 0;
-  const shortCalls: Array<{ qty: number; strike: number; expiry: string }> = [];
-  const longCalls: Array<{ qty: number; strike: number; expiry: string }> = [];
-  const shortPuts: Array<{ qty: number; strike: number; expiry: string }> = [];
-  const longPuts: Array<{ qty: number; strike: number; expiry: string }> = [];
-
+  let hasShort = false;
   for (const leg of legs) {
-    const qty = leg.lots * leg.lotSize;
-    const prem = leg.entryPrice * qty;
-    if (leg.action === 'BUY') {
-      longPremium += prem;
-      if (leg.optionType === 'CE') longCalls.push({ qty, strike: leg.strike, expiry: leg.expiry });
-      else longPuts.push({ qty, strike: leg.strike, expiry: leg.expiry });
-    } else {
-      shortPremium += prem;
-      if (leg.optionType === 'CE') shortCalls.push({ qty, strike: leg.strike, expiry: leg.expiry });
-      else shortPuts.push({ qty, strike: leg.strike, expiry: leg.expiry });
-    }
+    const prem = leg.entryPrice * leg.lots * leg.lotSize;
+    if (leg.action === 'BUY') longPremium += prem;
+    else { shortPremium += prem; hasShort = true; }
   }
+  const netDebit = Math.max(0, longPremium - shortPremium);
+  const netCredit = Math.max(0, shortPremium - longPremium);
 
-  // Long-only strategy: capital required is just premium paid
-  if (shortCalls.length === 0 && shortPuts.length === 0) {
+  if (!hasShort) {
     return {
-      estimated: Math.max(0, longPremium),
-      source: 'EST',
-      spanApprox: 0,
-      exposureApprox: 0,
-      hedgeBenefit: 0,
-      peakRisk: Math.max(0, longPremium),
+      estimated: Math.round(longPremium), source: 'EST', spanApprox: 0,
+      exposureApprox: 0, hedgeBenefit: 0, peakRisk: Math.round(longPremium),
+      label: 'Long-only: capital is premium paid.',
     };
   }
 
-  const calcSide = (
-    shorts: Array<{ qty: number; strike: number; expiry: string }>,
-    longs: Array<{ qty: number; strike: number; expiry: string }>,
-    isCall: boolean,
-  ): { rawSpan: number; rawElm: number; netReq: number; benefit: number } => {
-    const remLongs = longs.map((l) => ({ ...l })).sort((a, b) => (isCall ? a.strike - b.strike : b.strike - a.strike));
-    let rawSpan = 0;
-    let rawElm = 0;
-    let netReq = 0;
+  const expiries = [...new Set(legs.map((l) => l.expiry))].sort();
+  const singleExpiry = expiries.length === 1;
 
-    for (const s of shorts) {
-      let rem = s.qty;
-      const notional = forwardRef * s.qty;
-      rawSpan += notional * spanPct;
-      rawElm += notional * elmPct;
+  // Structural extremes for single-expiry books (exact at strikes/0/tail).
+  let structuralMaxLoss: number | null = null;
+  let unlimitedLoss = false;
+  if (singleExpiry) {
+    const netCeQty = legs.filter((l) => l.optionType === 'CE').reduce((s, l) => s + signedQty(l), 0);
+    unlimitedLoss = netCeQty < 0;
+    const spots = [0, ...legs.map((l) => l.strike), fwd * 1.5, fwd * 2, fwd * 3];
+    const minPnl = Math.min(...spots.map((s) => intrinsicPnlAt(legs, s)));
+    structuralMaxLoss = unlimitedLoss ? null : Math.max(0, -minPnl);
+  } else {
+    // A short leg that outlives every same-type long hedge leaves a naked tail.
+    for (const exp of expiries) {
+      const slope = legs
+        .filter((l) => l.expiry >= exp && l.optionType === 'CE')
+        .reduce((s, l) => s + signedQty(l), 0);
+      if (slope < 0) unlimitedLoss = true;
+    }
+  }
 
-      for (const l of remLongs) {
+  // Scenario loss at SPAN+ELM shocks (intrinsic approximation).
+  const shock = spanPct + elmPct;
+  const scenarioSpots = [fwd * (1 - shock), fwd * (1 - shock / 2), fwd, fwd * (1 + shock / 2), fwd * (1 + shock)];
+  const scenarioLoss = Math.max(0, -Math.min(...scenarioSpots.map((s) => intrinsicPnlAt(legs, s))));
+
+  // Naked tail: short quantity not covered by a same-type long leg that
+  // expires at or after the short leg.
+  let nakedTailReq = 0;
+  for (const type of ['CE', 'PE'] as const) {
+    const longs = legs
+      .filter((l) => l.action === 'BUY' && l.optionType === type)
+      .map((l) => ({ qty: l.lots * l.lotSize, expiry: l.expiry, strike: l.strike }));
+    for (const short of legs.filter((l) => l.action === 'SELL' && l.optionType === type)) {
+      let rem = short.lots * short.lotSize;
+      for (const long of longs) {
         if (rem <= 0) break;
-        if (l.qty <= 0) continue;
-        const matched = Math.min(rem, l.qty);
-        const sameExp = l.expiry === s.expiry;
-        if (sameExp) {
-          const width = isCall ? Math.max(0, l.strike - s.strike) : Math.max(0, s.strike - l.strike);
-          if (width > 0) {
-            // Vertical credit/debit hedge: max spread width + small residual exposure buffer
-            netReq += matched * width * (1 + cfg.spreadResidualBufferPct);
-          } else {
-            // Long leg is deeper ITM than short leg -> fully covered
-            netReq += forwardRef * matched * cfg.spreadResidualBufferPct * 0.6;
-          }
-        } else if (l.expiry < s.expiry) {
-          // Reverse calendar: hedge expires BEFORE the short — naked tail
-          // after near expiry, so no hedge benefit at all.
-          netReq += forwardRef * matched * (spanPct + elmPct);
-        } else {
-          // Calendar/diagonal: hedge discount plus adverse strike width
-          // (diagonal width is real risk a pure calendar does not carry).
-          const base = forwardRef * matched * (spanPct + elmPct);
-          const width = isCall ? Math.max(0, l.strike - s.strike) : Math.max(0, s.strike - l.strike);
-          netReq += Math.min(base, base * (1 - cfg.calendarHedgeDiscount) + matched * width);
-        }
+        if (long.qty <= 0 || long.expiry < short.expiry) continue;
+        const matched = Math.min(rem, long.qty);
         rem -= matched;
-        l.qty -= matched;
+        long.qty -= matched;
       }
+      if (rem > 0) nakedTailReq += fwd * rem * shock;
+    }
+  }
 
-      if (rem > 0) {
-        // Naked residual short qty
-        netReq += forwardRef * rem * (spanPct + elmPct);
+  let estimated: number;
+  let label: string;
+  if (singleExpiry && structuralMaxLoss !== null) {
+    if (netDebit > 0 && netCredit === 0) {
+      estimated = structuralMaxLoss;
+      label = 'Net-debit defined structure: capital is debit paid (structural max loss).';
+    } else {
+      estimated = structuralMaxLoss * (1 + cfg.spreadResidualBufferPct);
+      label = 'Net-credit defined structure: width minus credit plus residual buffer (estimate).';
+    }
+  } else if (!singleExpiry && !unlimitedLoss) {
+    // Calendar/diagonal: debit plus adverse width between short/long strikes.
+    let adverseWidth = 0;
+    for (const short of legs.filter((l) => l.action === 'SELL')) {
+      const hedge = legs.find(
+        (l) => l.action === 'BUY' && l.optionType === short.optionType && l.expiry > short.expiry,
+      );
+      if (hedge) {
+        const width =
+          short.optionType === 'CE'
+            ? Math.max(0, hedge.strike - short.strike)
+            : Math.max(0, short.strike - hedge.strike);
+        adverseWidth += width * Math.min(short.lots, hedge.lots) * short.lotSize;
       }
     }
+    // Scenario loss already contains the adverse width; adding both
+    // would double-count. Capital is the larger of the two views.
+    estimated = Math.max(netDebit + adverseWidth - netCredit, scenarioLoss, netDebit);
+    label = 'Calendar/diagonal capital estimate: net debit plus adverse strike width (far leg valued conservatively).';
+  } else {
+    estimated = Math.max(netDebit, scenarioLoss, nakedTailReq);
+    label = 'Undefined-risk margin estimate: SPAN+ELM scenario loss / naked tail (estimate, not exchange margin).';
+  }
 
-    const gross = rawSpan + rawElm;
-    return { rawSpan, rawElm, netReq, benefit: Math.max(0, gross - netReq) };
-  };
-
-  const ce = calcSide(shortCalls, longCalls, true);
-  const pe = calcSide(shortPuts, longPuts, false);
-
-  // One-side dominant offsetting (for Strangle / Straddle / Iron Condor / Iron Fly)
-  const dominantReq = Math.max(ce.netReq, pe.netReq);
-  const minorReq = Math.min(ce.netReq, pe.netReq);
-  const isBothShort = shortCalls.length > 0 && shortPuts.length > 0;
-  const bothSidesOffset = isBothShort ? minorReq * 0.32 : 0; // NSE recognises non-simultaneous breach
-  const combinedNet = dominantReq + bothSidesOffset;
-
-  // Net debit paid adds to capital locked up; credit slightly offsets display capital conservatively
-  const netCashDebit = Math.max(0, longPremium - shortPremium);
-  const estimated = Math.max(netCashDebit, combinedNet);
-  const grossTotal = ce.rawSpan + ce.rawElm + pe.rawSpan + pe.rawElm;
+  const grossSpan = legs
+    .filter((l) => l.action === 'SELL')
+    .reduce((s, l) => s + fwd * l.lots * l.lotSize * spanPct, 0);
+  const grossElm = legs
+    .filter((l) => l.action === 'SELL')
+    .reduce((s, l) => s + fwd * l.lots * l.lotSize * elmPct, 0);
 
   return {
     estimated: Math.round(estimated),
     source: 'EST',
-    spanApprox: Math.round(ce.rawSpan + pe.rawSpan),
-    exposureApprox: Math.round(ce.rawElm + pe.rawElm),
-    hedgeBenefit: Math.round(Math.max(0, grossTotal - estimated)),
+    spanApprox: Math.round(grossSpan),
+    exposureApprox: Math.round(grossElm),
+    hedgeBenefit: Math.round(Math.max(0, grossSpan + grossElm - estimated)),
     peakRisk: Math.round(estimated),
+    label,
   };
 }

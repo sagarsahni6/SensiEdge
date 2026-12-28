@@ -20,7 +20,7 @@ export interface MispricingRow {
   termLabel: string;
   parityBasisPts: number | null;
   parityLabel: string;
-  score: number;
+  score: number | null;
   notes: string[];
 }
 
@@ -113,17 +113,22 @@ export function mispricingRow(
   if (volEdgePts === null) notes.push('RV unavailable — need ≥8 snapshots; IV-vs-RV edge not scored.');
   if (ivp === null) notes.push('IVP not captured.');
 
-  let score = 0;
-  if (volEdgePts !== null) score += Math.min(40, Math.abs(volEdgePts) * 4);
-  if (ivp !== null) score += ivp >= 70 || ivp <= 25 ? 20 : 8;
-  if (skewPts !== null && Math.abs(skewPts) > 4) score += 15;
-  if (termSlopePts !== null && termSlopePts < -1.5) score += 15;
-  if (parityBasisPts !== null && Math.abs(parityBasisPts) >= 15) score += 10;
+  // Renormalized over captured components only; unavailable inputs do
+  // not contribute a base score.
+  const parts: Array<{ earned: number; max: number }> = [];
+  if (volEdgePts !== null) parts.push({ earned: Math.min(40, Math.abs(volEdgePts) * 4), max: 40 });
+  if (ivp !== null) parts.push({ earned: ivp >= 70 || ivp <= 25 ? 20 : 8, max: 20 });
+  if (skewPts !== null) parts.push({ earned: Math.abs(skewPts) > 4 ? 15 : 0, max: 15 });
+  if (termSlopePts !== null) parts.push({ earned: termSlopePts < -1.5 ? 15 : 0, max: 15 });
+  if (parityBasisPts !== null) parts.push({ earned: Math.abs(parityBasisPts) >= 15 ? 10 : 0, max: 10 });
+  const score = parts.length === 0
+    ? null
+    : Math.round((parts.reduce((a, x) => a + x.earned, 0) / parts.reduce((a, x) => a + x.max, 0)) * 100);
 
   return {
     symbol: m.underlying, atmIvPct, realisedVolPct: rv, volEdgePts, ivp,
     skewPts, skewLabel, termSlopePts, termLabel, parityBasisPts, parityLabel,
-    score: Math.round(score), notes,
+    score, notes,
   };
 }
 
@@ -133,7 +138,7 @@ export function scanMispricing(
 ): MispricingRow[] {
   return Object.values(underlyings)
     .map((m) => mispricingRow(m, snapshotsBySymbol[m.underlying] ?? []))
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
 }
 
 // ---- Event & IV-crush playbook (#8) ----
@@ -173,9 +178,9 @@ export function eventPlaybook(
   const ivCrushEstimatePts =
     hasHigh && chain?.atmIv != null ? Math.round(chain.atmIv * 100 * 0.25 * 10) / 10 : null;
   const suggestion = hasHigh
-    ? `HIGH event within 7d: no naked short vol. Pre-event calendar/diagonal (long far expiry) or defined-risk wings only; est. IV crush ~${ivCrushEstimatePts ?? '?'}pts post-event (heuristic, not a forecast).`
+    ? `HIGH event within 7d — context label only; no family is excluded. Calendar/diagonal structures fit event IV differently from short-vol; est. IV crush ~${ivCrushEstimatePts ?? '?'}pts post-event (heuristic, not a forecast).`
     : activeEvents.length > 0
-      ? 'Event within 7d: defined-risk only, size down, check expiry vs event date.'
+      ? 'Event within 7d: check expiry vs event date; event is a label/fit input, not an exclusion.'
       : 'No flagged event within 7d (flags are user-maintained — add earnings/RBI/budget dates in watchlist).';
   return { symbol: m.underlying, activeEvents, expectedMovePct, straddlePct, ivCrushEstimatePts, suggestion };
 }
@@ -240,7 +245,7 @@ export function relativeValue(
       ivSpreadPts: spread,
       label: Math.abs(spread) >= 2 ? 'IV spread wide — sell rich / buy cheap defined-risk' : 'IV spread normal',
       beta: null,
-      hedgeNote: 'Index pair: hedge delta with opposite index defined-risk structure, 1 base lot each.',
+      hedgeNote: 'Index pair IV comparison only; any hedge structure is a manual decision-support choice at 1 base lot comparison.',
     });
   }
   if (niftyIv !== null) {
@@ -258,7 +263,7 @@ export function relativeValue(
         beta,
         hedgeNote:
           beta !== null
-            ? `Beta ≈ ${beta} from snapshots — hedge ~${Math.abs(beta)}× index delta per unit stock delta (defined-risk).`
+            ? `Beta ≈ ${beta} from snapshots — index delta exposure is ~${Math.abs(beta)}× per unit stock delta (information only).`
             : 'Beta unavailable (need ≥12 aligned snapshots) — do not hedge blind.',
       });
     }

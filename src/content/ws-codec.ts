@@ -100,7 +100,7 @@ function decodeDepth(view: DataView, offset: number, divider: number): WsDepthLe
 }
 
 export function decodeQuotePacket(buf: ArrayBuffer): DecodedWsQuote | null {
-  if (buf.byteLength < 12) return null;
+  if (buf.byteLength < 12 || buf.byteLength > 1024) return null;
   const view = new DataView(buf);
   const token = view.getInt32(0, false);
   const seg = token & 255;
@@ -108,6 +108,7 @@ export function decodeQuotePacket(buf: ArrayBuffer): DecodedWsQuote | null {
   const tickSize = seg === 3 ? 0.0025 : 0.01;
   const divider = seg === 3 ? 1e7 : 100;
   const lastPrice = roundToTick(view.getInt32(4, false) / divider, tickSize);
+  if (!Number.isFinite(lastPrice) || lastPrice < 0) return null;
 
   if (buf.byteLength === 12) {
     const close = view.getInt32(8, false) / divider;
@@ -186,7 +187,7 @@ export function decodeQuoteBatch(buf: ArrayBuffer): DecodedWsQuote[] {
   if (buf.byteLength <= 2) return [];
   const view = new DataView(buf);
   const count = view.getInt16(0, false);
-  if (count <= 0) return [];
+  if (count <= 0 || count > 5000) return [];
   const quotes: DecodedWsQuote[] = [];
   let offset = 2;
   for (let i = 0; i < count && offset + 2 <= buf.byteLength; i++) {
@@ -199,22 +200,38 @@ export function decodeQuoteBatch(buf: ArrayBuffer): DecodedWsQuote[] {
   return quotes;
 }
 
+const MAX_DECOMPRESSED_BYTES = 8 * 1024 * 1024;
 async function decompressBytes(bytes: Uint8Array): Promise<Uint8Array> {
   if (bytes.byteLength < 2) return bytes;
+  if (bytes.byteLength > MAX_DECOMPRESSED_BYTES) throw new Error('Compressed WS frame too large');
   const isGzip = bytes[0] === 31 && bytes[1] === 139 && (bytes.byteLength < 3 || bytes[2] === 8);
   const isZlib = (bytes[0] & 15) === 8 && bytes[0] >> 4 <= 7 && ((bytes[0] << 8) | bytes[1]) % 31 === 0;
   const format = isGzip ? 'gzip' : isZlib ? 'deflate' : null;
   if (!format) return bytes;
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('DecompressionStream unavailable');
-  }
+  if (typeof DecompressionStream === 'undefined') throw new Error('DecompressionStream unavailable');
   const ds = new DecompressionStream(format);
   const writer = ds.writable.getWriter();
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
-  void writer.write(copy).then(() => writer.close());
-  const ab = await new Response(ds.readable).arrayBuffer();
-  return new Uint8Array(ab);
+  void writer.write(copy).then(() => writer.close()).catch(() => {});
+  const reader = ds.readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > MAX_DECOMPRESSED_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new Error('Decompressed WS frame exceeds size cap');
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength; }
+  return out;
 }
 
 const utf8 = new TextDecoder('utf-8');
@@ -225,7 +242,7 @@ async function decodeCompressedJson<T = unknown>(bytes: Uint8Array): Promise<T> 
 }
 
 export async function decodeSensibullWsFrame(buf: ArrayBuffer): Promise<DecodedWsFrame | null> {
-  if (!buf || buf.byteLength <= 0) return null;
+  if (!buf || buf.byteLength <= 0 || buf.byteLength > 8 * 1024 * 1024) return null;
   const packetId = new DataView(buf).getUint8(0);
   const body = buf.slice(1);
 
@@ -244,7 +261,8 @@ export async function decodeSensibullWsFrame(buf: ArrayBuffer): Promise<DecodedW
     const mm = utf8.decode(body.slice(8, 10));
     const dd = utf8.decode(body.slice(10, 12));
     const expiry = `${yyyy}-${mm}-${dd}`;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry)) return null;
+    const expiryDate = new Date(`${expiry}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || !Number.isFinite(expiryDate.getTime()) || expiryDate.toISOString().slice(0,10) !== expiry) return null;
     const raw = await decodeCompressedJson<Record<string, unknown>>(new Uint8Array(body.slice(12)));
     const rawChain = raw.chain && typeof raw.chain === 'object' ? (raw.chain as Record<string, unknown>) : {};
     const chain: Record<string, DecodedWsOptionChainEntry> = {};
@@ -277,15 +295,10 @@ export async function decodeSensibullWsFrame(buf: ArrayBuffer): Promise<DecodedW
       },
     };
   }
-  if (packetId === 5) {
-    if (body.byteLength <= 4) return null;
-    const token = new DataView(body).getInt32(0, false);
-    const data = await decodeCompressedJson(new Uint8Array(body.slice(4)));
-    return { kind: 'underlying-stats', packetId: 5, payload: { [token]: data } };
-  }
-  if (packetId === 7) {
-    const data = await decodeCompressedJson(new Uint8Array(body));
-    return { kind: 'screener-stats', packetId: 7, payload: data };
+  if (packetId === 5 || packetId === 7) {
+    // Stats packets are not consumed by the decision-support pipeline;
+    // do not spend CPU decompressing or invent metrics from them.
+    return null;
   }
   if (packetId === 253) {
     return { kind: 'ping', packetId: 253, payload: {} };

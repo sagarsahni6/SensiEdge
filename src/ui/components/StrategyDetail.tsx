@@ -3,17 +3,15 @@ import { Copy, Download, ExternalLink, Pin, ShieldCheck, Wrench } from 'lucide-r
 import { getActiveMarket, useAppStore } from '../../store/useAppStore';
 import { analyzeMarketBias } from '../../engine/bias';
 import { computeDaysToExpiry } from '../../engine/dte';
-import { sliceOrderByFreezeQty } from '../../engine/order-slice';
 import { analyzeStrategy } from '../../engine/payoff';
 import { PayoffChart } from '../charts/PayoffChart';
 import { GreekCurveChart, type GreekCurveMetric } from '../charts/GreekCurveChart';
-import { exportGenericStrategyCsv, exportZerodhaBasketCsv, triggerDownload } from '../../exports/csv-export';
+import { exportGenericStrategyCsv, triggerDownload } from '../../exports/csv-export';
 import { serializeStrategyJson } from '../../exports/json-export';
-import { formatTradeTicket } from '../../exports/trade-ticket';
-import { openInSensibullBuilder } from '../../exports/builder-bridge';
+import { copyStrategySummary, openInSensibullBuilder } from '../../exports/builder-bridge';
+import { snapshotOpportunity, timestampWithAge, toOpportunityRow, type EnrichedStrategy } from '../utils/opportunities';
 import type { VolModel } from '../../types/strategy';
 import { fmtInr } from '../utils/format';
-import { planBasket } from '../../engine/basket-execution';
 
 export function StrategyDetail() {
   const hub = useAppStore((s) => s.hub);
@@ -29,6 +27,9 @@ export function StrategyDetail() {
   const setExactMargin = useAppStore((s) => s.setExactMargin);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const loadStrategyIntoBuilder = useAppStore((s) => s.loadStrategyIntoBuilder);
+  const weights = useAppStore((s) => s.filters.weights);
+  const saveOpportunity = useAppStore((s) => s.saveOpportunity);
+  const toggleCompare = useAppStore((s) => s.toggleCompare);
 
   const [isBuilding, setIsBuilding] = useState(false);
   const [isFetchingMargin, setIsFetchingMargin] = useState(false);
@@ -95,18 +96,32 @@ export function StrategyDetail() {
   const bias = analyzeMarketBias(market, primaryExp);
   const isPinned = pinnedIds.includes(strat.id);
 
-  const handleCopyTicket = async () => {
-    const ticket = formatTradeTicket(strat.name, market.underlying, liveLegs, analytics, strat.rationale, settings.freezeQtyMap);
-    await navigator.clipboard.writeText(ticket);
-    setToast('Trade ticket copied to clipboard.');
+  const handleCopySummary = async () => {
+    const res = await copyStrategySummary(strat.name, market.underlying, liveLegs, analytics, strat.rationale, {
+      generatedAt: strat.generatedAt,
+      dataUpdatedAt: market.lastUpdatedAt,
+      weights,
+      balancedScore: strat.score.total,
+    });
+    setToast(res.message);
   };
 
   const handleOpenBuilder = async () => {
     if (isBuilding) return;
     setIsBuilding(true);
     try {
-      const res = await openInSensibullBuilder(strat.name, market.underlying, liveLegs, analytics, strat.rationale);
-      setToast(res.message);
+      const opts = { dataUpdatedAt: market.lastUpdatedAt, freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec };
+      const first = await openInSensibullBuilder(strat.name, market.underlying, liveLegs, analytics, strat.rationale, opts);
+      if (first.needsStaleAck) {
+        if (window.confirm(`${first.warning}
+
+Open Sensibull Builder anyway (manual hand-off, no order placed)?`)) {
+          const second = await openInSensibullBuilder(strat.name, market.underlying, liveLegs, analytics, strat.rationale, { ...opts, acknowledgeStale: true });
+          setToast(second.message);
+        }
+        return;
+      }
+      setToast(first.message);
     } finally {
       setIsBuilding(false);
     }
@@ -152,7 +167,7 @@ export function StrategyDetail() {
           <div>
             <div style={{ fontWeight: 700, fontSize: 13 }}>{strat.name}</div>
             <div className="dim" style={{ fontSize: 10 }}>
-              {market.underlying} • DTE {analytics.daysToEvalExpiry.toFixed(1)}d • 1σ ±{Math.round(analytics.expectedMove1Sd)} pts • Score {strat.score.total.toFixed(1)}
+              {market.underlying} • DTE {analytics.daysToEvalExpiry.toFixed(1)}d • 1σ ±{Math.round(analytics.expectedMove1Sd)} pts • Balanced {strat.score.total.toFixed(1)} • generated {timestampWithAge(strat.generatedAt)} • data {timestampWithAge(market.lastUpdatedAt)}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
@@ -279,10 +294,10 @@ export function StrategyDetail() {
             <strong>{fmtInr(analytics.margin.estimated)}</strong>
           </div>
           <div className="kpi-tile">
-            <span className="kpi-label">ROM / R:R</span>
+            <span className="kpi-label">ROI / R:R</span>
             <strong>
-              {analytics.romPct !== null ? `${analytics.romPct.toFixed(1)}%` : '∞'} /{' '}
-              {analytics.riskReward !== null ? analytics.riskReward.toFixed(2) : '∞'}
+              {analytics.romPct !== null ? `${analytics.romPct.toFixed(1)}%` : '—'} /{' '}
+              {analytics.riskReward !== null ? analytics.riskReward.toFixed(2) : analytics.isUnlimitedLoss ? 'Undefined' : '—'}
             </strong>
           </div>
         </div>
@@ -324,20 +339,12 @@ export function StrategyDetail() {
           </thead>
           <tbody>
             {liveLegs.map((l) => {
-              const sl = sliceOrderByFreezeQty(l.underlying, l.lots, l.lotSize, settings.freezeQtyMap);
               return (
                 <tr key={l.id}>
                   <td><span className={`tag ${l.action === 'BUY' ? 'bull' : 'bear'}`}>{l.action}</span></td>
                   <td>{l.expiryLabel ?? l.expiry.slice(5)}</td>
                   <td>{l.strike}{l.optionType}</td>
-                  <td>
-                    {l.lots}x
-                    {sl.requiresSplit && (
-                      <span className="tag warn" style={{ marginLeft: 3, fontSize: 8 }} title={`Freeze split: ${sl.label}`}>
-                        SPLIT
-                      </span>
-                    )}
-                  </td>
+                  <td>{l.lots}x</td>
                   <td>₹{l.entryPrice.toFixed(2)}</td>
                   <td>₹{l.currentLtp.toFixed(2)}</td>
                   <td>{(l.iv * 100).toFixed(1)}</td>
@@ -364,44 +371,18 @@ export function StrategyDetail() {
       </div>
 
       <div className="card">
-        <div className="card-title"><span>Basket Execution Plan (wings first)</span></div>
-        {(() => {
-          const plan = planBasket(liveLegs, settings.charges, settings.freezeQtyMap);
-          return (
-            <div style={{ fontSize: 11 }}>
-              {plan.steps.map((s) => (
-                <div key={s.legId} className="mono" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <span>{s.order}. {s.label}</span>
-                  <span>limit {s.limitPrice !== null ? `₹${s.limitPrice}` : '—'} ({s.priceSource})</span>
-                  <span>{s.slices} order{s.slices > 1 ? 's' : ''}</span>
-                  <span className="text-muted">{s.reason}</span>
-                </div>
-              ))}
-              <div className="mono" style={{ marginTop: 5 }}>
-                Orders/side {plan.totalOrders} • Charges incl. freeze slicing {fmtInr(plan.slicedCharges)}
-                {plan.slicedCharges !== plan.unslicedCharges ? ` (unsliced ${fmtInr(plan.unslicedCharges)})` : ''}
-              </div>
-              {plan.warnings.map((w) => (
-                <div key={w} className="text-muted" style={{ fontSize: 10 }}>{w}</div>
-              ))}
-            </div>
-          );
-        })()}
-      </div>
-
-      <div className="card">
         <div className="card-title"><span>Exports & Sensibull Bridge</span></div>
         <div className="grid-2" style={{ gap: 6 }}>
           <button className="btn btn-primary" onClick={handleOpenBuilder} disabled={isBuilding}>
             <ExternalLink size={12} /> {isBuilding ? 'Building...' : 'Open in Sensibull Builder'}
           </button>
-          <button className="btn" onClick={handleCopyTicket}>
-            <Copy size={12} /> Copy Trade Ticket
+          <button className="btn" onClick={handleCopySummary}>
+            <Copy size={12} /> Copy Summary (explicit)
           </button>
           <button
             className="btn"
             onClick={() => {
-              triggerDownload(`${slug}.csv`, exportGenericStrategyCsv(strat.name, liveLegs, analytics), 'text/csv');
+              triggerDownload(`${slug}.csv`, exportGenericStrategyCsv(strat.name, liveLegs, analytics, { symbol: market.underlying, generatedAt: strat.generatedAt, dataUpdatedAt: market.lastUpdatedAt, balancedScore: strat.score.total, weightsLabel: Object.entries(weights).map(([k, v]) => `${k}=${v}`).join(';') }), 'text/csv');
               setToast('Exported Generic Strategy CSV.');
             }}
           >
@@ -409,26 +390,45 @@ export function StrategyDetail() {
           </button>
           <button
             className="btn"
-            onClick={() => {
-              triggerDownload(`${slug}-kite-basket.csv`, exportZerodhaBasketCsv(liveLegs, 'NRML', settings.freezeQtyMap), 'text/csv');
-              setToast('Exported Freeze-Sliced Zerodha CSV.');
-            }}
-          >
-            <Download size={12} /> Zerodha Basket CSV
-          </button>
-          <button
-            className="btn"
             style={{ gridColumn: '1 / -1' }}
             onClick={() => {
               triggerDownload(
                 `${slug}.json`,
-                serializeStrategyJson(market.underlying, strat.name, strat.family, liveLegs, strat.rationale),
+                serializeStrategyJson(market.underlying, strat.name, strat.family, liveLegs, strat.rationale, { generatedAt: strat.generatedAt, dataUpdatedAt: market.lastUpdatedAt, weights }),
                 'application/json',
               );
               setToast('Exported sensiedge-v1 JSON.');
             }}
           >
             <Download size={12} /> Export Strategy JSON
+          </button>
+          <button
+            className="btn"
+            onClick={() => {
+              const row = toOpportunityRow(market.underlying, strat as EnrichedStrategy, weights, {
+                dataUpdatedAt: market.lastUpdatedAt,
+                freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec,
+              });
+              saveOpportunity(snapshotOpportunity(row));
+              setToast('Saved opportunity snapshot.');
+            }}
+          >
+            Save Snapshot
+          </button>
+          <button
+            className="btn"
+            onClick={() => {
+              const row = toOpportunityRow(market.underlying, strat as EnrichedStrategy, weights, {
+                dataUpdatedAt: market.lastUpdatedAt,
+                freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec,
+              });
+              const snap = snapshotOpportunity(row);
+              saveOpportunity(snap);
+              toggleCompare(snap.id);
+              setActiveTab('compare');
+            }}
+          >
+            Compare Snapshot
           </button>
         </div>
       </div>

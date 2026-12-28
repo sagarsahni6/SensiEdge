@@ -70,11 +70,11 @@ function baseMarket(overrides: Partial<UnderlyingMarketState>): UnderlyingMarket
 describe('Opportunity Ranker', () => {
   const nowMs = Date.UTC(2026, 11, 25, 10, 0, 0);
 
-  it('classifies HIGH_IV_SELLING cleanly and penalizes high-impact events', () => {
+  it('classifies HIGH_IV_SELLING; HIGH event is a label, not a score penalty', () => {
     const m = baseMarket({ metrics: { ivp: { value: 82, source: 'API', updatedAt: nowMs }, pcr: { value: 1.0, source: 'API', updatedAt: nowMs } } });
     const clean = scoreUnderlyingOpportunity(m, DEFAULT_PRICING_CONFIG, [], nowMs)!;
     expect(clean.archetype).toBe('HIGH_IV_SELLING');
-    expect(clean.score).toBeGreaterThanOrEqual(80);
+    expect(clean.score ?? 0).toBeGreaterThanOrEqual(80);
 
     const flagged = scoreUnderlyingOpportunity(
       m,
@@ -83,7 +83,8 @@ describe('Opportunity Ranker', () => {
       nowMs,
     )!;
     expect(flagged.hasHighEventRisk).toBe(true);
-    expect(flagged.score).toBeLessThan(clean.score);
+    expect(flagged.score).toBe(clean.score);
+    expect(flagged.warnings.join(' ')).toMatch(/context label only/);
   });
 
   it('classifies LOW_IV_CALENDAR on low IVP + steep contango', () => {
@@ -97,7 +98,7 @@ describe('Opportunity Ranker', () => {
     });
     const opp = scoreUnderlyingOpportunity(m, DEFAULT_PRICING_CONFIG, [], nowMs)!;
     expect(opp.archetype).toBe('LOW_IV_CALENDAR');
-    expect(opp.score).toBeGreaterThanOrEqual(80);
+    expect(opp.score ?? 0).toBeGreaterThanOrEqual(80);
   });
 
   it('classifies EXPIRY_PIN when DTE <= 1 and spot is near Max Pain', () => {
@@ -108,6 +109,6 @@ describe('Opportunity Ranker', () => {
     });
     const opp = scoreUnderlyingOpportunity(m, DEFAULT_PRICING_CONFIG, [], nowMs)!;
     expect(opp.archetype).toBe('EXPIRY_PIN');
-    expect(opp.score).toBeGreaterThanOrEqual(85);
+    expect(opp.score ?? 0).toBeGreaterThanOrEqual(85);
   });
 });

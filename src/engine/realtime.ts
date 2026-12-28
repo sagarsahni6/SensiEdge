@@ -76,7 +76,7 @@ export function liveStatus(
   return {
     status: 'STALE',
     ageSec,
-    label: `STALE • ${ageSec}s old — NO-TRADE until feed resumes (check Sensibull tabs)`,
+    label: `STALE • ${ageSec}s old — labelled stale, excluded from winners (check Sensibull tabs)`,
   };
 }
 

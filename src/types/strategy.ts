@@ -25,6 +25,8 @@ export type StrategyFamilyId =
   | 'put_ratio_spread'
   | 'call_backspread'
   | 'put_backspread'
+  | 'long_call'
+  | 'long_put'
   | 'long_straddle'
   | 'long_strangle'
   | 'call_calendar'
@@ -62,6 +64,10 @@ export interface StrategyLeg {
   spreadPct?: number | null;
   quoteUpdatedAt?: number;
   priceSource?: 'EXECUTABLE' | 'LTP';
+  bidQty?: number | null;
+  askQty?: number | null;
+  ivSource?: 'MARKET' | 'ASSUMED' | 'UNAVAILABLE';
+  dataUpdatedAt?: number;
 }
 
 export interface ChargesConfig {
@@ -96,11 +102,24 @@ export interface PricingConfig {
 
 export interface ScoreWeights {
   pop: number;
-  romEv: number;
-  oiSafety: number;
-  greeksQuality: number;
-  liquidityCost: number;
+  rewardRisk: number;
+  expectedValue: number;
+  roi: number;
+  regimeFit: number;
+  liquidity: number;
+  historicalAccuracy: number;
 }
+
+/** Balanced default weights (sum 100). Configurable; always normalized before use. */
+export const DEFAULT_SCORE_WEIGHTS: ScoreWeights = {
+  pop: 25,
+  rewardRisk: 20,
+  expectedValue: 20,
+  roi: 10,
+  regimeFit: 10,
+  liquidity: 10,
+  historicalAccuracy: 5,
+};
 
 export interface GeneratorFilters {
   mode: 'auto' | 'manual';
@@ -126,6 +145,8 @@ export interface GeneratorFilters {
   minVolume: number;
   maxResults: number;
   weights: ScoreWeights;
+  /** Disclosed bounded candidate budget; pruning is round-robin by family. */
+  candidateBudget?: number;
   /** Bundle A executable/freshness filters. maxSpreadPct applies only when bid/ask exists. */
   maxSpreadPct: number;
   maxQuoteAgeSec: number;
@@ -142,6 +163,9 @@ export interface ChargesBreakdown {
   total: number;
   entryOnlyTotal: number;
   roundTripTotal: number;
+  /** Distinct contracts (same contract/side legs share one order). */
+  orderCount?: number;
+  exitBasis?: string;
 }
 
 export interface MarginEstimate {
@@ -151,6 +175,7 @@ export interface MarginEstimate {
   exposureApprox: number;
   hedgeBenefit: number;
   peakRisk: number;
+  label?: string;
 }
 
 export interface GreekCurvePoint {
@@ -198,7 +223,26 @@ export interface StrategyAnalytics {
   daysToEvalExpiry: number;
   spotRef: number;
   forwardRef: number;
-  /** Basket execution quality vs mid (Bundle A); slippage already embedded in entry prices/EV. */
+  rewardRiskLabel: string;
+  roiPct: number | null;
+  expectedRoiPct: number | null;
+  roiDenominator: number | null;
+  roiDenominatorLabel: string;
+  popModelLabel: string;
+  popConfidence: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNAVAILABLE';
+  dataQuality: 'HIGH' | 'MEDIUM' | 'LOW' | 'UNAVAILABLE';
+  popAssumptions: string[];
+  popLimitations: string[];
+  liquidityScore: number | null;
+  quoteQuality: 'EXECUTABLE' | 'PARTIAL' | 'LTP_ONLY' | 'UNAVAILABLE';
+  ivSource: 'MARKET' | 'ASSUMED' | 'UNAVAILABLE';
+  popDataUpdatedAt?: number;
+  horizonLabel?: string;
+  expectedValueLabel?: string;
+  liquidityNotes?: string[];
+  maxLossLabel?: string;
+  maxProfitLabel?: string;
+  /** Quote execution quality vs mid; slippage already embedded in entry prices/EV. */
   execution?: {
     grade: string;
     executableCoveragePct: number;
@@ -210,12 +254,18 @@ export interface StrategyAnalytics {
 
 export interface ScoreBreakdown {
   total: number; // 0-100
-  pop: number;
-  romEv: number;
-  oiSafety: number;
-  greeksQuality: number;
-  liquidityCost: number;
+  /** Factor scores 0-100, or null when the factor data is unavailable.
+   *  Unavailable factors are excluded and remaining weights renormalized. */
+  pop: number | null;
+  rewardRisk: number | null;
+  expectedValue: number | null;
+  roi: number | null;
+  regimeFit: number | null;
+  liquidity: number | null;
+  historicalAccuracy: number | null;
   notes: string[];
+  weightsUsed?: ScoreWeights;
+  unavailableFactors?: string[];
 }
 
 export interface RankedStrategy {
@@ -228,6 +278,16 @@ export interface RankedStrategy {
   score: ScoreBreakdown;
   generatedAt: number;
   rationale: string;
+  underlying: string;
+  expiry: string;
+  winnerCategories?: string[];
+  regimeLabel?: string;
+  dataUpdatedAt?: number;
+  stale?: boolean;
+  staleReason?: string;
+  labels?: string[];
+  regimeFitScore?: number | null;
+  historicalAccuracyScore?: number | null;
 }
 
 export interface MarketBiasReport {
@@ -249,6 +309,9 @@ export interface MarketBiasReport {
   futuresBuildup: 'LONG_BUILDUP' | 'SHORT_BUILDUP' | 'SHORT_COVERING' | 'LONG_UNWINDING' | 'UNKNOWN';
   recommendedFamilies: StrategyFamilyId[];
   signals: Array<{ label: string; value: string; lean: 'BULL' | 'BEAR' | 'NEUTRAL' | 'VOL' }>;
+  caveats?: string[];
+  conflictingSignals?: string[];
+  uncertainty?: 'LOW' | 'MEDIUM' | 'HIGH';
 }
 
 export interface ScenarioMatrix {
@@ -266,8 +329,6 @@ export interface AutoOpenSettings {
   optionChain: boolean;
   liveCharts: boolean;
   openInterest: boolean;
-  /** Contextual only (Exit & Risk / alerts); never part of the core suite. */
-  positions: boolean;
   pinTabs: boolean;
 }
 
@@ -276,7 +337,6 @@ export const DEFAULT_AUTO_OPEN_SETTINGS: AutoOpenSettings = {
   optionChain: true,
   liveCharts: true,
   openInterest: true,
-  positions: false,
   pinTabs: false,
 };
 
@@ -285,11 +345,7 @@ export interface ProfitSettings {
   freshnessMaxAgeSec: number;
   maxSpreadPct: number;
   maxQuoteAgeSec: number;
-  dailyLossLimitPct: number;
-  maxPositions: number;
-  drawdownStopPct: number;
   alertsEnabled: boolean;
-  alertsPaused: boolean;
   dockCollapsed: boolean;
   dockCorner: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
 }
@@ -299,11 +355,7 @@ export const DEFAULT_PROFIT_SETTINGS: ProfitSettings = {
   freshnessMaxAgeSec: 30,
   maxSpreadPct: 20,
   maxQuoteAgeSec: 120,
-  dailyLossLimitPct: 3,
-  maxPositions: 4,
-  drawdownStopPct: 10,
   alertsEnabled: true,
-  alertsPaused: false,
   dockCollapsed: false,
   dockCorner: 'bottom-right',
 };
@@ -313,7 +365,6 @@ export interface ExtensionSettings {
   pricing: PricingConfig;
   charges: ChargesConfig;
   margin: MarginConfig;
-  freezeQtyMap: Record<string, number>;
   throttleMs: number;
   autoRefreshSec: 0 | 15 | 30;
 }

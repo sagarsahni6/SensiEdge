@@ -46,8 +46,8 @@ export function FilterBar() {
 
       <div className="grid-2">
         <div className="field">
-          <label>Primary Expiry</label>
-          <select
+          <label htmlFor="filter-primary-expiry-1">Primary Expiry</label>
+          <select id="filter-primary-expiry-1"
             value={selectedPrimary}
             onChange={(e) => updateFilters({ primaryExpiry: e.target.value || null })}
           >
@@ -57,8 +57,8 @@ export function FilterBar() {
           </select>
         </div>
         <div className="field">
-          <label>2nd Expiry (Cal/Diag)</label>
-          <select
+          <label htmlFor="filter-2nd-expiry-cal-diag-2">2nd Expiry (Cal/Diag)</label>
+          <select id="filter-2nd-expiry-cal-diag-2"
             value={filters.secondaryExpiry ?? ''}
             onChange={(e) => updateFilters({ secondaryExpiry: e.target.value || null })}
           >
@@ -73,8 +73,8 @@ export function FilterBar() {
       {filters.mode === 'manual' && (
         <div className="grid-2">
           <div className="field">
-            <label>Direction Bias</label>
-            <select
+            <label htmlFor="filter-direction-bias-3">Direction Bias</label>
+          <select id="filter-direction-bias-3"
               value={filters.manualDirection}
               onChange={(e) => updateFilters({ manualDirection: e.target.value as BiasDirection })}
             >
@@ -85,8 +85,8 @@ export function FilterBar() {
             </select>
           </div>
           <div className="field">
-            <label>IV Shift (pts)</label>
-            <input
+            <label htmlFor="filter-iv-shift-pts-4">IV Shift (pts)</label>
+          <input id="filter-iv-shift-pts-4"
               type="number"
               step="0.5"
               value={filters.targetIvShiftPts}
@@ -94,8 +94,8 @@ export function FilterBar() {
             />
           </div>
           <div className="field">
-            <label>Target Range Low</label>
-            <input
+            <label htmlFor="filter-target-range-low-5">Target Range Low</label>
+          <input id="filter-target-range-low-5"
               type="number"
               placeholder="Optional"
               value={filters.targetPriceLow ?? ''}
@@ -103,8 +103,8 @@ export function FilterBar() {
             />
           </div>
           <div className="field">
-            <label>Target Range High</label>
-            <input
+            <label htmlFor="filter-target-range-high-6">Target Range High</label>
+          <input id="filter-target-range-high-6"
               type="number"
               placeholder="Optional"
               value={filters.targetPriceHigh ?? ''}
@@ -112,8 +112,8 @@ export function FilterBar() {
             />
           </div>
           <div className="field">
-            <label>Target Date</label>
-            <input
+            <label htmlFor="filter-target-date-7">Target Date</label>
+          <input id="filter-target-date-7"
               type="date"
               value={filters.targetDateIso ?? ''}
               onChange={(e) => updateFilters({ targetDateIso: e.target.value || null })}
@@ -124,8 +124,8 @@ export function FilterBar() {
 
       <div className="grid-3">
         <div className="field">
-          <label>Lots</label>
-          <input
+          <label htmlFor="filter-lots-8">Lots</label>
+          <input id="filter-lots-8"
             type="text"
             value="1 Lot (Fixed)"
             readOnly
@@ -135,26 +135,8 @@ export function FilterBar() {
           />
         </div>
         <div className="field">
-          <label>Max Loss ₹</label>
-          <input
-            type="number"
-            placeholder="Any"
-            value={filters.maxLossCap ?? ''}
-            onChange={(e) => updateFilters({ maxLossCap: e.target.value ? Number(e.target.value) : null })}
-          />
-        </div>
-        <div className="field">
-          <label>Max Margin ₹</label>
-          <input
-            type="number"
-            placeholder="Any"
-            value={filters.maxMarginCap ?? ''}
-            onChange={(e) => updateFilters({ maxMarginCap: e.target.value ? Number(e.target.value) : null })}
-          />
-        </div>
-        <div className="field">
-          <label>Min POP %</label>
-          <input
+          <label htmlFor="filter-min-pop-9">Min POP %</label>
+          <input id="filter-min-pop-9"
             type="number"
             min={0}
             max={99}
@@ -163,8 +145,8 @@ export function FilterBar() {
           />
         </div>
         <div className="field">
-          <label>Min R:R</label>
-          <input
+          <label htmlFor="filter-min-r-r-10">Min R:R</label>
+          <input id="filter-min-r-r-10"
             type="number"
             step="0.1"
             min={0}
@@ -173,11 +155,12 @@ export function FilterBar() {
           />
         </div>
         <div className="field">
-          <label>Max Legs</label>
-          <select
+          <label htmlFor="filter-max-legs-11">Max Legs</label>
+          <select id="filter-max-legs-11"
             value={filters.maxLegs}
             onChange={(e) => updateFilters({ maxLegs: Number(e.target.value) || 4 })}
           >
+            <option value={1}>1 Leg</option>
             <option value={2}>2 Legs</option>
             <option value={3}>3 Legs</option>
             <option value={4}>4 Legs</option>
@@ -207,7 +190,7 @@ export function FilterBar() {
           <input
             type="number"
             style={{ width: 62 }}
-            placeholder="Min OI"
+            placeholder="Min OI" aria-label="Minimum open interest"
             value={filters.minOi || ''}
             onChange={(e) => updateFilters({ minOi: Number(e.target.value) || 0 })}
             title="Minimum Open Interest (units)"

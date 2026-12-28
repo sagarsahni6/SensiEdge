@@ -4,7 +4,7 @@ export const DEFAULT_INDEX_WATCHLIST: string[] = [
   'FINNIFTY',
   'MIDCPNIFTY',
   'SENSEX',
-  'BANKEX', // BFO capture supported (exchange/lot/freeze maps); lot size from capture
+  'BANKEX', // BFO capture supported (exchange/lot maps); lot size from capture
 ];
 
 export const DEFAULT_STOCK_WATCHLIST: string[] = [
@@ -106,4 +106,40 @@ export function getActiveEventFlags(
     if (!Number.isFinite(dMs)) return false;
     return dMs >= todayMs - 86400_000 && dMs <= maxMs;
   });
+}
+
+export interface ConfiguredUniverse {
+  indices: string[];
+  stocks: string[];
+  symbols: string[];
+  configuredCount: number;
+}
+
+function normalizeUniversePart(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values) {
+    if (typeof raw !== 'string') continue;
+    const symbol = raw.trim().toUpperCase();
+    if (!/^[A-Z0-9&._-]{1,32}$/.test(symbol) || symbol.includes('..') || seen.has(symbol)) continue;
+    seen.add(symbol);
+    out.push(symbol);
+  }
+  return out;
+}
+
+/** Dynamic configured universe; actual count is derived, never hardcoded. */
+export function normalizeConfiguredUniverse(
+  indices: readonly string[] = DEFAULT_INDEX_WATCHLIST,
+  stocks: readonly string[] = DEFAULT_STOCK_WATCHLIST,
+): ConfiguredUniverse {
+  const cleanIndices = normalizeUniversePart(indices);
+  const indexSet = new Set(cleanIndices);
+  const cleanStocks = normalizeUniversePart(stocks).filter((s) => !indexSet.has(s));
+  const symbols = [...cleanIndices, ...cleanStocks];
+  return { indices: cleanIndices, stocks: cleanStocks, symbols, configuredCount: symbols.length };
+}
+
+export function configuredUniverseFromConfig(config?: Partial<WatchlistConfig> | null): ConfiguredUniverse {
+  return normalizeConfiguredUniverse(config?.indices ?? DEFAULT_INDEX_WATCHLIST, config?.stocks ?? DEFAULT_STOCK_WATCHLIST);
 }

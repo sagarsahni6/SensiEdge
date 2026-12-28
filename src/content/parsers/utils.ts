@@ -11,32 +11,23 @@ export const INDEX_SYMBOLS = new Set([
   'INDIAVIX',
 ]);
 
-export const DEFAULT_LOT_SIZES: Record<string, number> = {
-  NIFTY: 65,
-  BANKNIFTY: 30,
-  FINNIFTY: 60,
-  MIDCPNIFTY: 120,
-  NIFTYNXT50: 25,
-  SENSEX: 20,
-  BANKEX: 30,
-};
-
 export function isIndexSymbol(symbol: string): boolean {
   return INDEX_SYMBOLS.has(symbol.toUpperCase());
 }
 
-export function guessLotSize(symbol: string): number {
-  return DEFAULT_LOT_SIZES[symbol.toUpperCase()] ?? 1;
+/** Lot size must come from captured instrument data; 0 means unavailable. */
+export function guessLotSize(_symbol: string): number {
+  return 0;
 }
 
 export function normalizeSymbol(raw: string | null | undefined): string {
-  if (!raw) return 'NIFTY';
+  if (!raw) return '';
   const cleaned = raw
     .replace(/\u00a0/g, ' ')
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9&-]/g, '');
-  if (!cleaned) return 'NIFTY';
+  if (!cleaned) return '';
   if (cleaned === 'NIFTY50' || cleaned === 'NIFTY_50') return 'NIFTY';
   if (cleaned === 'BANKNIFTYINDEX') return 'BANKNIFTY';
   return cleaned;
@@ -105,7 +96,11 @@ export function parseSensibullExpiry(raw: string | null | undefined, refDate = n
   if (!raw) return null;
   const s = raw.replace(/\u00a0/g, ' ').trim();
   const isoMatch = s.match(/(\d{4})-(\d{2})-(\d{2})/);
-  if (isoMatch) return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  if (isoMatch) {
+    const iso = `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+    const d = new Date(`${iso}T00:00:00Z`);
+    return Number.isFinite(d.getTime()) && d.toISOString().slice(0,10) === iso ? iso : null;
+  }
 
   const dmyMatch = s.match(/(\d{1,2})\s+([A-Za-z]{3})(?:\s+(\d{4}))?/);
   if (!dmyMatch) return null;
@@ -149,9 +144,6 @@ export function detectPageKind(urlStr: string, doc: Document): SensibullPageKind
   if (lowerUrl.includes('option-strategy-builder') || lowerUrl.includes('/builder')) {
     return 'option-strategy-builder';
   }
-  if (lowerUrl.includes('/positions') || lowerUrl.includes('/virtual-portfolios') || lowerUrl.includes('/papertrade')) {
-    return 'positions';
-  }
   if (lowerUrl.includes('multi-straddle-strangle')) {
     return 'multi-straddle-strangle';
   }
@@ -173,12 +165,13 @@ export function detectPageKind(urlStr: string, doc: Document): SensibullPageKind
 export function extractSymbolFromUrl(urlStr: string): string | null {
   try {
     const parsed = new URL(urlStr);
-    const ts = parsed.searchParams.get('tradingsymbol') ?? parsed.searchParams.get('symbol') ?? parsed.searchParams.get('underlying');
+    const ts = parsed.searchParams.get('tradingsymbol') ?? parsed.searchParams.get('instrument_symbol') ?? parsed.searchParams.get('symbol') ?? parsed.searchParams.get('underlying');
     if (ts) return normalizeSymbol(ts);
     const path = parsed.pathname.toLowerCase();
     if (path.includes('banknifty')) return 'BANKNIFTY';
     if (path.includes('finnifty')) return 'FINNIFTY';
     if (path.includes('midcpnifty')) return 'MIDCPNIFTY';
+    if (path.includes('bankex')) return 'BANKEX';
     if (path.includes('sensex')) return 'SENSEX';
     if (path.includes('nifty')) return 'NIFTY';
   } catch {
@@ -206,7 +199,7 @@ export function parseSpotHeader(doc: Document, fallbackSymbol?: string): {
 } {
   const savedCommentMatch = doc.documentElement.innerHTML.slice(0, 600).match(/saved from url=\(\d+\)([^\s>]+)/);
   const urlHint = savedCommentMatch?.[1] ?? '';
-  let underlying = fallbackSymbol ?? extractSymbolFromUrl(urlHint) ?? 'NIFTY';
+  let underlying = fallbackSymbol ?? extractSymbolFromUrl(urlHint) ?? '';
   let spot: number | null = null;
   let spotChangePct: number | null = null;
 

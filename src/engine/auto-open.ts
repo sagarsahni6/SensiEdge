@@ -9,8 +9,8 @@ import {
  *
  * Safety rules encoded here:
  * - Builder is NEVER planned; it stays explicit + gated elsewhere.
- * - Existing user tabs are reused only on exact page-kind + symbol match
- *   (Positions is symbol-agnostic). Wrong-symbol tabs are never hijacked;
+ * - Existing user tabs are reused only on exact page-kind + symbol match.
+ *   Wrong-symbol tabs are never hijacked;
  *   only extension-managed tabs may be navigated to a new symbol.
  * - URLs are built from an exact host/path allowlist with a sanitised,
  *   encoded symbol. No credentials, no orders, no third-party egress.
@@ -19,8 +19,7 @@ import {
 export type AutoOpenPageKind =
   | 'option-chain'
   | 'live-options-charts'
-  | 'open-interest'
-  | 'positions';
+  | 'open-interest';
 
 export type AutoOpenTrigger =
   | 'ui-load'
@@ -29,7 +28,6 @@ export type AutoOpenTrigger =
   | 'top5'
   | 'refresh'
   | 'symbol-change'
-  | 'exit-risk'
   | 'startup'
   | 'manual'
   | 'open-suite';
@@ -40,17 +38,12 @@ export const AUTO_OPEN_PAGE_LABELS: Record<AutoOpenPageKind, string> = {
   'option-chain': 'Option Chain',
   'live-options-charts': 'Live Options Charts',
   'open-interest': 'Open Interest',
-  positions: 'Positions',
 };
 
 const PAGE_PATHS: Record<AutoOpenPageKind, string> = {
   'option-chain': '/option-chain',
   'live-options-charts': '/live-options-charts',
   'open-interest': '/open-interest/oi-change-vs-strike',
-  // Parser-supported route (detectPageKind accepts /positions,
-  // /virtual-portfolios, /papertrade). Exact live route still needs
-  // verification in Sagar's Chrome; labelled as such in Settings/README.
-  positions: '/positions',
 };
 
 export const SENSIBULL_HOSTS = new Set([
@@ -75,7 +68,6 @@ export function normalizeAutoOpenSettings(raw: unknown): AutoOpenSettings {
     optionChain: bool(o.optionChain, DEFAULT_AUTO_OPEN_SETTINGS.optionChain),
     liveCharts: bool(o.liveCharts, DEFAULT_AUTO_OPEN_SETTINGS.liveCharts),
     openInterest: bool(o.openInterest, DEFAULT_AUTO_OPEN_SETTINGS.openInterest),
-    positions: bool(o.positions, DEFAULT_AUTO_OPEN_SETTINGS.positions),
     pinTabs: bool(o.pinTabs, DEFAULT_AUTO_OPEN_SETTINGS.pinTabs),
   };
 }
@@ -104,7 +96,7 @@ export function buildAutoOpenUrl(
   }
   if (base.protocol !== 'https:' || !SENSIBULL_HOSTS.has(base.hostname)) return null;
   const url = new URL(PAGE_PATHS[kind], base.origin);
-  if (kind !== 'positions') url.searchParams.set('tradingsymbol', sym);
+  url.searchParams.set('tradingsymbol', sym);
   return url.toString();
 }
 
@@ -134,7 +126,6 @@ export function parseSensibullTabUrl(rawUrl: string | undefined | null): ParsedS
   if (path === '/option-chain') kind = 'option-chain';
   else if (path === '/live-options-charts') kind = 'live-options-charts';
   else if (path === '/open-interest' || path.startsWith('/open-interest/')) kind = 'open-interest';
-  else if (path === '/positions' || path === '/virtual-portfolios' || path === '/papertrade') kind = 'positions';
   else if (path.includes('option-strategy-builder') || path === '/builder') kind = 'builder';
   return { kind, symbol, host: url.hostname };
 }
@@ -147,12 +138,11 @@ export function isAllowedAutoOpenUrl(rawUrl: string): boolean {
   const expectedPath = PAGE_PATHS[parsed.kind];
   if (parsed.kind === 'open-interest') {
     if (url.pathname !== '/open-interest' && url.pathname !== expectedPath) return false;
-  } else if (parsed.kind === 'positions') {
-    if (!['/positions', '/virtual-portfolios', '/papertrade'].includes(url.pathname)) return false;
+  } else if (false) {
   } else if (url.pathname !== expectedPath) {
     return false;
   }
-  if (parsed.kind !== 'positions' && !parsed.symbol) return false;
+  if (!parsed.symbol) return false;
   return true;
 }
 
@@ -178,7 +168,7 @@ export interface ManagedAutoOpenTab {
 export type AutoOpenCooldowns = Record<string, number>; // key -> until epoch ms
 
 export function cooldownKey(kind: AutoOpenPageKind, symbol: string): string {
-  return `${kind}:${kind === 'positions' ? '*' : symbol}`;
+  return `${kind}:${symbol}`;
 }
 export function resyncCooldownKey(kind: AutoOpenPageKind, symbol: string): string {
   return `resync:${cooldownKey(kind, symbol)}`;
@@ -213,8 +203,6 @@ export interface AutoOpenPlanInput {
   manual?: boolean;
   /** Manual scope: configured toggles (default) or the classic core 3. */
   manualScope?: 'configured' | 'core-suite';
-  /** Contextual Positions request (Exit & Risk); still needs its toggle unless manual. */
-  includePositions?: boolean;
   /** Page kinds whose captured data is stale/missing despite an open tab. */
   staleKinds?: AutoOpenPageKind[];
   /** When true, open separate background tabs instead of rotating extension-managed tabs. */
@@ -222,16 +210,12 @@ export interface AutoOpenPlanInput {
 }
 
 function desiredKinds(input: AutoOpenPlanInput): AutoOpenPageKind[] {
-  const { settings, trigger, manual, manualScope, includePositions } = input;
+  const { settings, manual, manualScope } = input;
   if (manual && manualScope === 'core-suite') return [...CORE_KINDS];
-  if (trigger === 'exit-risk' && !manual) {
-    return settings.positions ? ['positions'] : [];
-  }
   const kinds: AutoOpenPageKind[] = [];
   if (settings.optionChain) kinds.push('option-chain');
   if (settings.liveCharts) kinds.push('live-options-charts');
   if (settings.openInterest) kinds.push('open-interest');
-  if ((includePositions && (settings.positions || manual)) || (manual && settings.positions)) kinds.push('positions');
   return kinds;
 }
 
@@ -245,7 +229,10 @@ function tabKindSymbol(tab: AutoOpenTabLike): { kind: string | null; symbol: str
 
 export function planAutoOpen(input: AutoOpenPlanInput): AutoOpenPlan {
   const settings = normalizeAutoOpenSettings(input.settings);
-  const symbol = sanitizeSymbol(input.symbol) ?? 'NIFTY';
+  const symbol = sanitizeSymbol(input.symbol);
+  if (!symbol) {
+    return { symbol: null, enabled: false, desired: [], missing: [], actions: [], message: 'Auto-open unavailable: symbol identity is missing; no default symbol invented.' };
+  }
   const manual = Boolean(input.manual || input.trigger === 'manual' || input.trigger === 'open-suite');
   const desired = desiredKinds({ ...input, settings, manual });
 
@@ -276,7 +263,7 @@ export function planAutoOpen(input: AutoOpenPlanInput): AutoOpenPlan {
       if (!tab.id) return false;
       const info = tabKindSymbol(tab);
       if (info.kind !== kind) return false;
-      return kind === 'positions' || info.symbol === symbol;
+      return info.symbol === symbol;
     });
 
     if (exact?.id) {

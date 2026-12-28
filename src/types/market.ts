@@ -7,7 +7,6 @@ export type SensibullPageKind =
   | 'live-options-charts'
   | 'open-interest'
   | 'option-strategy-builder'
-  | 'positions'
   | 'multi-straddle-strangle'
   | 'iv-chart'
   | 'fii-dii'
@@ -21,6 +20,8 @@ export interface SourcedValue<T> {
   value: T;
   source: DataSourceKind;
   updatedAt: number;
+  dataUpdatedAt?: number;
+  receivedAt?: number;
   page?: SensibullPageKind;
   /** Identity stamps for fusion safety (Bundle A freshness gate). */
   underlying?: string;
@@ -73,6 +74,8 @@ export interface OptionContract {
   lastTradeTime?: string;
   source: DataSourceKind;
   updatedAt: number;
+  dataUpdatedAt?: number;
+  receivedAt?: number;
 }
 
 export interface ExpiryChainData {
@@ -90,6 +93,10 @@ export interface ExpiryChainData {
   puts: Record<number, OptionContract>;
   source: DataSourceKind;
   updatedAt: number;
+  dataUpdatedAt?: number;
+  receivedAt?: number;
+  contentHash?: string;
+  version?: number;
 }
 
 export interface InstrumentMeta {
@@ -181,13 +188,14 @@ export interface UnderlyingMarketState {
   spotChangePct: SourcedValue<number> | null;
   lotSize: number;
   selectedExpiry: string | null;
+  observedExpiry?: string | null;
+  userSelectedExpiry?: string | null;
   availableExpiries: string[];
   chains: Record<string, ExpiryChainData>; // keyed by ISO expiry
   metrics: IntradayChartMetrics;
   oiProfile: OiProfilePoint[];
   oiActiveTab?: string;
   builderState?: BuilderCapturedState;
-  positions?: BuilderCapturedLeg[];
   fiiDii?: FiiDiiSummary;
   sources: SourceHealth[];
   tickCount: number;
@@ -200,6 +208,8 @@ export interface HubStateSnapshot {
   connectedTabs: SourceHealth[];
   blockedStrikes: string[]; // keys: "UNDERLYING|EXPIRY|STRIKE|CE" or "UNDERLYING|STRIKE|CE" or tradingsymbol
   serverTime: number;
+  invalidIngestCount?: number;
+  lastIngestError?: string;
 }
 
 export interface IntradaySnapshotRow {

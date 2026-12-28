@@ -3,7 +3,6 @@ import type { BridgeIngestEvent } from '../../types/messages';
 import {
   extractExpiryFromUrl,
   formatShortExpiry,
-  guessLotSize,
   parseCellNumber,
   parseCompactNumber,
   parseSensibullExpiry,
@@ -70,7 +69,8 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
   });
 
   const { underlying, spot, spotChangePct } = parseSpotHeader(doc);
-  const lotSize = guessLotSize(underlying);
+  if (!underlying) return null;
+  const lotSize = 0; // DOM does not reliably expose lot size; captured API/metacache supplies it
 
   // Header metadata: Expiry, Fut Price, INDIAVIX, IVP, Per Lot
   const pageText = (doc.querySelector('.sn-page--option-chain')?.textContent ?? doc.body?.textContent ?? '')
@@ -98,7 +98,8 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
   const savedCommentMatch = doc.documentElement.innerHTML.slice(0, 600).match(/saved from url=\(\d+\)([^\s>]+)/);
   const urlExpiry = extractExpiryFromUrl(savedCommentMatch?.[1] ?? pageUrl);
   const expText = doc.querySelector('.oc-expiries')?.textContent?.trim();
-  const expiry = urlExpiry ?? parseSensibullExpiry(expText) ?? new Date(ts).toISOString().slice(0, 10);
+  const expiry = urlExpiry ?? parseSensibullExpiry(expText);
+  if (!expiry) return null; // never invent today's expiry
   const expiryLabel = expText || formatShortExpiry(expiry);
 
   const futMatch = pageText.match(/Fut Price\s*([\d,]+\.\d+|[\d,]+)/i);
@@ -110,15 +111,15 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
   const metrics: IntradayChartMetrics = {};
   if (vixMatch) {
     const vix = parseCompactNumber(vixMatch[1]);
-    if (vix !== null) metrics.indiaVix = { value: vix, source: 'DOM', updatedAt: ts, page: 'option-chain' };
+    if (vix !== null) metrics.indiaVix = { value: vix, source: 'DOM', updatedAt: ts, page: 'option-chain', underlying, expiry };
     if (vixMatch[2]) {
       const chg = parseCompactNumber(vixMatch[2]);
-      if (chg !== null) metrics.indiaVixChange = { value: chg, source: 'DOM', updatedAt: ts, page: 'option-chain' };
+      if (chg !== null) metrics.indiaVixChange = { value: chg, source: 'DOM', updatedAt: ts, page: 'option-chain', underlying, expiry };
     }
   }
   if (ivpMatch) {
     const ivp = parseCompactNumber(ivpMatch[1]);
-    if (ivp !== null) metrics.ivp = { value: ivp, source: 'DOM', updatedAt: ts, page: 'option-chain' };
+    if (ivp !== null) metrics.ivp = { value: ivp, source: 'DOM', updatedAt: ts, page: 'option-chain', underlying, expiry };
   }
 
   const oiScale = oiIsPerLot ? lotSize : oiIsLakh ? 1e5 : 1;
@@ -187,7 +188,7 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
         ltp,
         bid: validQuote ? bidRaw : null,
         ask: validQuote ? askRaw : null,
-        quoteUpdatedAt: validQuote ? ts : undefined,
+        quoteUpdatedAt: undefined,
         intrinsicForward: intVal,
         oi,
         oiChange,
@@ -208,6 +209,8 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
         liquidityWarnings: oi === 0 && volume === 0 ? ['Zero OI/Volume'] : [],
         source: 'DOM',
         updatedAt: ts,
+        dataUpdatedAt: ts,
+        receivedAt: ts,
       };
     };
 
@@ -236,6 +239,8 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
     puts,
     source: 'DOM',
     updatedAt: ts,
+    dataUpdatedAt: ts,
+    receivedAt: ts,
   };
 
   return {

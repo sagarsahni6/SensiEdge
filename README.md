@@ -1,152 +1,94 @@
 # SensiEdge
 
-**SensiEdge** is an advanced Manifest V3 Chrome extension that fuses live data from open **Sensibull** browser tabs (`option-chain`, `live-options-charts`, `open-interest/*`, and Strategy Builder) into an institutional-grade options strategy generator, Black-76 calculator, Gamma Blast predictor, and risk workbench — running **locally in your browser** (no external backend; on your actions it makes authenticated calls to Sensibull itself, e.g. exact margin and Builder redirect).
+SensiEdge is a Manifest V3 Chrome extension for **options strategy discovery and decision support** using your authenticated Sensibull browser session. It scans the configured index/F&O-stock universe through a managed pool of Sensibull tabs, generates supported option strategies, and ranks them with a configurable balanced score.
 
-## Features
+**Decision-support only.** SensiEdge does not place broker orders, execute baskets, size positions, run an automatic risk-management engine, or manage exits. Maximum loss is displayed as a financial metric. Undefined/unbounded-risk strategies are labelled, not silently excluded. Every trade decision remains manual.
 
-- **Multi-Tab Live Capture & Fusion**
-  - Passive `MAIN`-world tap for `fetch`, `XHR`, and `wss://wsrelay.sensibull.com` JSON feeds (`live_derivative_prices`, `instrument_metacache`, `instrument_metacache_addon`, `get_expiries`, `oi_graphs`, `blocked_strikes`, `calculate_margin_v3`).
-  - Resilient semantic DOM fallback parsers (no reliance on hashed `styled-components` classes) for Option Chain, Live Options Charts, Open Interest Charts, Builder, Positions, and FII/DII pages.
-- **Auto-Suggest Best Index / Stock & Strategy Advisor (`Auto`)**
-  - Evaluates `6` major indices (`NIFTY`, `BANKNIFTY`, `FINNIFTY`, `MIDCPNIFTY`, `SENSEX`, `BANKEX`) + `50` editable liquid NSE F&O stocks across 4 edge archetypes (`HIGH_IV_SELLING`, `LOW_IV_CALENDAR`, `DIRECTIONAL_BREAKOUT`, `EXPIRY_PIN`).
-  - Produces **Top Pick + 3 Profiles** (`Best Overall`, `High-POP Conservative`, `Max-ROM Aggressive`, `Low-IV / Hedge`) with plain-English **Why This Trade?** thesis, strategy-aware Exit/Roll Plans, Event Risk Guard, and a **`NO-TRADE`** safety gate (`< 55/100`).
-- **Gamma Blast Predictor & GEX Engine (`Blast`)**
-  - Strike-by-strike **Gamma Exposure (GEX)** chart + **Zero-Gamma Flip** level & **Peak Gamma Strike**.
-  - 6-factor weighted ensemble (GEX/Flip, DTE/Straddle Coil, IndexedDB `5m/15m` OI unwinding velocity, Wall proximity, Vol/OI & IV surge, Range compression) with anti-false-positive suppression filters.
-  - Logs `PRIMED` / `TRIGGERED` signals locally in IndexedDB to track empirical hit-rate across real expiry sessions.
-- **Polite Multi-Symbol Universe Scanner (`Universe`) + Global Top 5**
-  - Sequential scan (`~500ms/symbol`, time estimate, progress, cancel, `5m` cache, skipped-symbol reasons) plus optional **Rolling Live** cycle (~60s, cache-respecting).
-  - **Global Top 5 strategies across all indices + stocks**, normalised by EV/margin, POP, spread quality and max loss % of capital; stale or opportunity `<55` symbols are excluded with visible reasons (NO-TRADE, no forced pick).
-- **Profit Core (Bundle A)**
-  - **Executable bid/ask pricing** when Sensibull provides it (BUY at ask / SELL at bid, mid reference, slippage in EV, spread/quote-age filters, limit-price suggestions, basket credit-quality grade); otherwise legs are honestly labelled **LTP-priced** — spreads are never fabricated.
-  - **Freshness & identity gate**: stale chain (>30s default, configurable) or cross-symbol/expiry fusion = NO-TRADE with reason. **LIVE/STALE badge** with data age; real-time = Sensibull feed latency via open tabs (broadcast throttled 1s, ranking recomputes on material ticks), not a direct exchange feed. Tabs closed/feed stopped = STALE + NO-TRADE, never old numbers as live.
-  - **Expectancy Journal & Calibration** (`Analytics → Journal`): recommendations logged locally (IndexedDB), close with realised P&L, expectancy by family/regime/score/POP, predicted-vs-realised POP; families demoted only after ≥30 closed negative-expectancy trades.
-  - **Target-Spec Solver** (`Strategies → Target Solver`): capital, max loss % / target profit % **of capital**, POP floor → defined-risk structures meeting spec, Pareto frontier, closest feasible with POP cost stated.
-- **Institutional Black-76 Pricing & Strategy Engine**
-  - Forward-referenced **Black-76** pricing, Newton-Raphson + bisection IV solver, `15:30 IST` expiry anchoring, Calendar (`365d`) vs Trading (`252d`) DTE.
-  - 1st + Higher-Order Greeks (**Δ, Γ, Θ, ν, ρ, Vanna, Charm, Vomma, Speed**) and interactive **Greek Curves vs Spot**.
-  - **Sticky-Delta** (default), **Sticky-Strike**, and **Flat** volatility smile dynamics + **IV Term Structure** (`CONTANGO` / `BACKWARDATION`).
-  - **Breeden-Litzenberger Implied Risk-Neutral PDF POP** with automatic Lognormal fallback (`PDF` vs `LOGN`).
-  - **2026 NSE Options Statutory Charges** (editable presets: Zerodha, Angel One, Dhan, Upstox, Groww, Custom; STT `0.15%`, NSE txn `0.03553%`, SEBI `₹10/cr`, Stamp `0.003%`, GST `18%`).
-  - Local SPAN+Exposure margin estimator, on-demand exact exchange margin (`calculate_margin_v4`, `30s` cache), blocked-strike filtering, and **2026 NSE/BSE freeze-quantity order slicing**.
-  - **1-Lot Fixed Mode**: Strategies and sizing default to **1 base lot** (ratio/butterfly structures keep their internal 1:2 leg ratio, so the short leg is 2 lots). Sizing recommends **0 lots (NO-TRADE)** when 1 lot breaches your risk/margin caps.
-- **Native Sensibull Strategy Builder Bridge & Exports**
-  - One-click **Open in Sensibull Builder** resolving exact `SQ()`/`RRe()` metacache tokens and creating a native `?builder_redirect_id=...` URL (with lot-unit quantity handling).
-  - Exports: Generic Strategy CSV, Freeze-Sliced Zerodha Basket CSV, validated `sensiedge-v1` JSON export/import, and formatted Clipboard Trade Ticket.
-- **Responsive Light-Theme UI** (dark theme removed; side panel, dashboard, Sensibull-page dock and charts are light-only, with first-run checklist: Open 3 Tabs → LIVE check → Scan → Global Top 5)
-  - One-click **`3 Tabs`** launcher button in the top bar (and **`Open All 3 Tabs`** empty-state button) that opens Option Chain, Live Options Charts, and Open Interest Charts for your active symbol while skipping already-open tabs.
-  - **Auto-open important pages** (`Settings → Auto-Open Important Pages`, default **When needed**): missing Option Chain / Live Charts / OI pages for the active symbol open automatically in **background tabs** (no focus steal, symbol-aware, no duplicates) on panel load, Scan/Auto/Top 5, Refresh, and symbol change; optional **On Chrome startup + when needed** mode, per-page toggles, optional pinning, and contextual **Positions** for Exit & Risk (default off, parser-supported `/positions` route — verify once in your Chrome). Closing an auto-opened page suppresses reopening for ~5 minutes; **Open missing now** overrides. Stale open pages are resynced instead of duplicated. **Builder is never auto-opened** — it remains explicit and gated. No new permissions.
-  - **Chrome Side Panel** with 2-tier 5-group dock (`Discover`, `Strategies`, `Build`, `Analytics`, `Settings`) — zero horizontal scrolling.
-  - **Pop-out Dashboard Tab** with 3-column layout, **Option Chain Explorer** (`B`/`S` add to Builder, OI bars, `BLK` badges), **Compare View** (2–4 overlaid strategies), **Time-Decay & IV Scrubbing Sliders**, **Playbooks** (5 built-in + custom), **Custom Builder & Leg-Rolling Simulator**, and **IndexedDB Intraday Trend Charts**.
+## What it does
 
-- **Exit & Risk (Bundle B)**
-  - **Live exit manager** (`Analytics → Exit & Risk`): captured positions MTM at executable exit prices, Greeks/margin, TP (50% credit / 80% debit), SL (1× credit / 45% debit), delta, short-strike-touch and time-exit rules with Chrome notifications. Entry prices are often not captured from the Positions tab — MTM then shows **unavailable**, never invented.
-  - **Roll simulator** now mark-to-market (close at executable prices + reopen, incl. charges) with **roll vs close vs hold** verdict.
-  - **Portfolio risk heat & daily kill switch**: aggregate Greeks/margin, index delta-notional, gap+IV shock worst case; daily-loss / max-positions / drawdown-ladder (half size at half stop) NO-TRADE gates wired into Auto.
-  - **Scenario stress lab**: spot ±1/2/3%, IV ±3/5, gap and IV-crush P&L with margin-headroom / margin-call-zone labelling.
-- **Floating action dock (over Sensibull pages + in extension UI)**
-  - Draggable, collapsible dock injected **over Sensibull pages** (isolated world + Shadow DOM, duplicate-injection guard, survives SPA navigation, position/collapsed persisted in `chrome.storage.local`) and mirrored in side panel/dashboard.
-  - LIVE/STALE + data-age status pill with NO-TRADE/Top-pick state from real extension state only (UNAVAILABLE when unknown — never fabricated).
-  - Actions: side panel, dashboard, Scan Universe with live progress + cancel, Top 5, Refresh/Resync, Open 3 Tabs, Open Missing (auto-open), Builder (**only** when a strategy is selected and freshness/NO-TRADE/kill-switch gates pass, else disabled with reason), Pause/Resume alerts, Settings. Page `postMessage` is never trusted; the service worker validates sender host, action and builder legs. No credentials, no orders, no third-party egress.
+- **Managed multi-tab scanner:** service-worker-owned pool (default 8 tabs, adjustable 8–12), rotation across every configured symbol, pause/resume/stop/refresh-symbol, retry/backoff, rate-limit/auth handling, stale/failed accounting, and recovery after MV3 service-worker restart. It never closes unrelated user tabs; “Close managed tabs” closes only tabs SensiEdge opened and registered.
+- **Dynamic universe:** all configured indices + F&O stocks are discovered from Settings/watchlist configuration and the actual count is shown. The default configuration currently contains 6 indices + 50 stocks, but the count is not hardcoded.
+- **Live dashboard + side panel:** scanner/market status, configured/scanned/stale/failed counts, managed tabs, last/next refresh, regime, valid strategy count, top opportunity, filters/sorting, detail panel, save/compare (max 4), CSV export, weights editor, and manual Sensibull Builder hand-off with a freshness warning.
+- **Opportunity table:** Rank, Symbol, Strategy, Expiry, POP, Reward:Risk, EV, ROI, Balanced Score, Max Profit, Max Loss, Regime, Liquidity, Data Confidence, Updated, plus actions. Stale and undefined-risk rows are badged. No Top 5 is fabricated when fewer valid strategies exist.
+- **Balanced ranking:** default weights POP 25%, Reward:Risk 20%, Expected Value 20%, ROI 10%, Market Regime Fit 10%, Liquidity 10%, Historical Accuracy 5%. Weights are configurable and normalized to 100. Unavailable factors are excluded and remaining weights renormalized with a label — never replaced by an arbitrary high score.
+- **Independent winner categories:** Best Overall, Highest POP, Best Reward-to-Risk, Highest EV, Best ROI, Best Market Fit, Best Liquidity. Stale rows remain listed/labelled but do not win categories.
+- **Strategy generation:** all supported families (including long call/long put, spreads, condors/flies, straddles/strangles, butterflies/broken-wing, ratios/backspreads, calendars/diagonals, jade/reverse-jade), multiple strike combinations, contract/expiry/strike/lot/leg validation, deduplication, and a disclosed bounded candidate budget. Dashboard evaluation is bounded to ≤360 candidates/symbol and top 6/symbol so the full universe stays responsive; single-symbol Scan uses the fuller budget.
+- **POP / EV / ROI honesty:** POP is a model-implied complete-payoff probability (implied-PDF/lognormal family), shown with model, confidence, data quality, timestamp, assumptions and limitations. It is **not** a guaranteed real-world win rate and is never delta-only. EV integrates the payoff distribution and deducts modelled charges where reliable. ROI always states its denominator (defined max loss or labelled margin estimate; unavailable if neither is reliable). Reward:Risk is never shown as infinity for finite-profit/unlimited-loss structures.
+- **Market intelligence:** regime label with reasons, conflicting signals and uncertainty. PCR, Max Pain and GEX are context signals with caveats — none is treated as proof of direction or price gravitation.
+- **Backtesting/calibration:** import historical option-chain CSV for walk-forward evaluation (each date sees only that date’s chain; intrinsic settlement at expiry-date spot in the file; charges + slippage deducted; calibration vs out-of-sample segments; Brier/calibration error/POP buckets/by strategy/symbol/regime). Below 30 settled trades results are labelled insufficient-data. The separate spot/ATM-IV tool is explicitly labelled **not a genuine options backtest**.
+- **Floating dock + auto-open:** light-theme floating dock over Sensibull pages with scanner controls and manual Builder action; missing Option Chain/Live Charts/OI pages can auto-open in background tabs when enabled. Builder is never auto-opened.
+- **Local-first:** settings, snapshots, journal and saved opportunities stay in browser storage/IndexedDB. No passwords, cookies or session tokens are stored or transmitted by SensiEdge, and there is no third-party egress. Network calls are to Sensibull domains through your existing browser session.
 
-- **Edge Scanner (Bundle C)** (`Discover → Edge Scanner`)
-  - **Mispricing scanner**: ATM IV vs realised vol from recorded snapshots (≥8 needed, else labelled unavailable), IVP, put/call skew rich-cheap, term-structure calendar edge, put-call parity basis alerts (LTP-noise warning); ranked by vol edge.
-  - **Event & IV-crush playbook**: expiry-aware event guard (user-maintained flags), expected move vs straddle, heuristic IV-crush estimate, pre-event calendar/diagonal guidance, naked short vol blocked on HIGH events.
-  - **Regime engine + snapshot replay**: trend/range/vol-expansion/crush classification mapped to allowed/blocked families; walk-forward replay over recorded summary snapshots (not full chains — no backtest P&L claimed).
-  - **0DTE module**: entry window 09:20–14:30 IST, flat-by 15:15, pin strike + heuristic pin probability, theta clock.
-  - **Relative value**: index-vs-index IV spreads, stock-vs-index IV with snapshot-estimated beta hedge (unavailable labelled when <12 aligned snapshots).
+## Install in Chrome (Load unpacked)
 
-- **Tier 3 — Execution, Alerts, Backtest**
-  - **Basket execution plan** (Payoff view): buy wings first, per-leg limit prices, freeze-slice order count with sliced brokerage in charges, exact-margin identity + 30s TTL check.
-  - **Smart alerts**: Chrome notifications for wall break, IV spike, stale feed, gamma TRIGGERED and position TP/SL (deduped, pause-aware). Telegram intentionally skipped — a bot token in extension storage adds third-party egress and breaks the local-only promise.
-  - **Historical CSV backtest** (`Analytics → Backtest`): strict `date,symbol,spot,atm_iv_pct,straddle` import, defined-risk families with charges + slippage, monthly walk-forward, limitations stated in the report.
+From a production build zip:
 
-## Install in Chrome (Load Unpacked)
+1. Unzip `SensiEdge-production-build-2026-12-28.zip` to a folder.
+2. Open `chrome://extensions`, enable **Developer mode**.
+3. Click **Load unpacked** and select the unzipped folder (it contains `manifest.json`).
+4. Log in to Sensibull in the same Chrome profile, then open SensiEdge from the toolbar/side panel.
+5. On the Live Dashboard, confirm the configured symbol count, then **Start scanner**. Managed Sensibull tabs open in the background.
 
-1. Clone and build:
-   ```bash
-   git clone https://github.com/sagarsahni6/SensiEdge.git
-   cd SensiEdge
-   npm install
-   npm run build
-   ```
-2. Open `chrome://extensions` and enable **Developer mode**.
-3. Click **Load unpacked** and select the `dist/` folder.
-4. Open the **SensiEdge** toolbar icon — important Sensibull pages auto-open in background tabs when needed (default), or click **`3 Tabs`** / **`Open missing now`** yourself.
-
-## Usage Guide (For Best Results)
-
-### 1. Best Tab Setup
-SensiEdge auto-opens missing core pages in background tabs when needed (Settings → Auto-Open; turn it Off there if you prefer manual control). Click **`3 Tabs`** any time to force the same deduped check for all three core Sensibull pages (skipping any already open for the active symbol):
-1. **Option Chain** (`web.sensibull.com/option-chain`) — core prices, IV, Greeks, OI.
-2. **Live Options Charts** (`web.sensibull.com/live-options-charts`) — live **PCR**, **IVP**, **Max Pain**, **INDIAVIX**, **Futures OI**, and **ATM Straddle**.
-3. **Open Interest Charts** (`web.sensibull.com/open-interest/oi-change-vs-strike`) — intraday Call/Put OI change totals.
-
-Check the source pills at the top of SensiEdge:
-- **`API` / `WS` (green)**: Full strikes, exact `tradingsymbol` tokens, and live ticks (best accuracy).
-- **`DOM` (amber)**: Fallback scraped from visible table rows only — refresh the Sensibull tab once so `main-tap.js` captures live API feeds.
-- Click the **Expiries** download icon once when you want multi-expiry data for Calendars / Diagonals.
-
-### 2. One-Time Settings Check (`Settings`)
-- **Account Capital & Risk Limits**: Set your real capital and risk budget (defaults: `₹5,00,000` / `1.0%` risk / `35%` margin cap).
-- **Broker Preset**: Choose `Zerodha`, `Angel One`, `Dhan`, `Upstox`, `Groww`, or `Custom` so 2026 NSE charges (`STT 0.15%`, exchange txn, SEBI, stamp, GST) match your contract notes.
-- **Vol Smile Model**: Keep **Sticky-Delta Smile** as default; toggle **Sticky-Strike** briefly to stress-test pinned-skew behavior.
-- **Event Risk Flags** (`Discover → Auto Brief → Events`): Add upcoming **RBI MPC, Union Budget, Fed, or Stock Earnings** dates marked `HIGH` to block naked short-vol picks into gap events.
-- **Watchlist**: Trim the 25-stock list to the F&O symbols you actually trade for faster scans.
-
-### 3. Daily Trading Routine
-
-#### A. Find the Best Symbol (`Discover → Universe` & `Auto Brief`)
-1. Open **`Universe → Run Polite Sequential Scan`**: start with **`Indices (5)`** (~3s) or **`Indices + Stocks`** (~15s at `500ms/symbol`).
-2. Read the **Score** and **Edge** columns:
-   - **`>= 70` (green)**: Clean edge (`HIGH_IV`, `LOW_IV CAL`, `DIRECTIONAL`, or `EXPIRY PIN`).
-   - **`55–69` (amber)**: Moderate — favor defined-risk spreads.
-   - **`< 55` (red / `NO TRADE`)**: Stay out rather than forcing choppy setups.
-3. Click the top symbol to open **`Auto Brief`** with 4 profiles (`Best Overall`, `High-POP Conservative`, `Max-ROM Aggressive`, `Low-IV / Hedge`), plain-English thesis bullets, and strategy-aware **Exit Plans** (`TP / SL / Time Exit / Invalidation`).
-
-#### B. Scan, Compare & Stress-Test (`Strategies → Scan / Payoff / Compare`)
-1. Pick a **Playbook** first (*High-IV Weekly Condor*, *Low-IV Calendar Edge*, *Momentum Debit*, *Expiry Theta Scalp*, or *Conservative Defined-Risk*).
-2. Keep **Skip illiquid** and **Skip blocked strikes** checked (sync blocked strikes from **`Build → Chain → Blocked`**).
-3. **Pin 2–4 candidates** and inspect **`Compare`**: compare **`PDF` POP** (skew-adjusted) against **`LN`** (lognormal) in parentheses — large gaps reveal extra tail risk priced by skew. Prefer positive EV, short strikes outside Call/Put OI Walls, and Max Pain inside breakevens for neutral trades.
-4. In **`Payoff`**, drag **Time Scrub** and **IV Shift** sliders before entering, check **`Greek Curves`** (`Δ`, `Γ`, `Θ`, `ν`, `Vanna`, `Charm`), and click **Fetch Exact Margin** to replace local `EST` margin with Sensibull's live `EXACT_V4` SPAN+Exposure margin.
-5. Strategies are locked to **1 lot**; click **Open in Sensibull Builder** to push `1`-lot legs natively into Sensibull Builder.
-
-#### C. Expiry-Day Gamma Moves (`Discover → Gamma Blast`)
-1. Keep Sensibull open **20–30 minutes** before relying on a blast signal:
-   - **`SNAPSHOT-ONLY`**: Static estimate (lower reliability).
-   - **`LIVE-SERIES`**: Uses real `5m/15m` OI unwinding velocity & range compression (higher reliability).
-2. Read the **Phase**: `COILING` (`50–67`, watch only) → `PRIMED` (`68–75`, near `UP`/`DN` trigger or **Zero-Gamma Flip**) → `TRIGGERED_UP` / `TRIGGERED_DOWN` (`>= 76` + wall test, prefer the auto-linked defined-risk debit spread).
-3. Respect **suppression warnings** (e.g., *two-sided OI unwinding* or *PCR conflicts with wall break* often signal theta washes/traps).
-4. Review the **Signal Log & Empirical Hit-Rate** across real expiry sessions — every `PRIMED`/`TRIGGERED` call auto-evaluates after 45 minutes.
-
-#### D. Manage & Track (`Build → Builder` & `Analytics → Trends`)
-- Use **`Builder`** roll controls (`+1`/`-1` strike, **Roll Out** to next expiry, **Add Wing**) to inspect **Cashflow**, **Δ/Θ/ν/Margin Δ**, and the overlaid adjusted curve before trading.
-- Watch **`Analytics → Trends`** (`5m / 15m / 30m` deltas): falling Call OI + rising Put OI + climbing PCR confirms bullish continuation better than any single candle.
-
-### 4. Quick Checklist to Avoid Bad Results
-- Always **refresh open Sensibull tabs after reloading** the extension in `chrome://extensions`.
-- Always **verify live bid-ask spreads and limit prices** on your broker before placing orders (SensiEdge prices off LTP).
-- Never ignore **`NO-TRADE` banners** or **`HIGH` Event Flags**.
-- Use **Copy Trade Ticket** or **Zerodha Basket CSV** alongside **Open in Sensibull Builder** to double-check every leg.
-
-## Development & Verification
+From source:
 
 ```bash
-npm run typecheck   # TypeScript strict check
-npm test            # Vitest suite (Black-76, PDF POP, GEX Blast, Advisor, Charges, DOM parsers, Metacache)
-npm run build       # Builds sidepanel, dashboard, worker, main-tap.js (IIFE), bridge.js (IIFE), service-worker.js
+npm ci
+npm run build
 ```
 
-To regenerate PNG icons after tweaking `scripts/gen-icons.py`:
+Then Load unpacked the generated `dist/` folder. After reloading/updating the extension, refresh already-open Sensibull tabs so content scripts reconnect.
+
+## Sensibull connection
+
+SensiEdge reads data from Sensibull pages in your authenticated Chrome session (option chain, live options charts, open interest, Strategy Builder where opened). It respects Sensibull authentication, CAPTCHA and rate limits: if Sensibull requires login or returns 401/403/429, the scanner pauses/backs off and reports the state instead of bypassing anything. Fields Sensibull does not provide are shown as unavailable — market data is never invented.
+
+Manual Builder hand-off opens Sensibull Strategy Builder with the selected legs after a freshness check (stale data requires explicit acknowledgement). SensiEdge does not submit orders there; verify every leg, price, lot size and margin in Sensibull/your broker before any manual action.
+
+## Dashboard guide
+
+1. **Start scanner** and watch configured/scanned/stale/failed counts and per-symbol state.
+2. Use filters (symbol, expiry, category, min POP, min balanced, defined/undefined, fresh-only, winners-only) and sortable headers. Null metrics sort last and are never displayed as infinity.
+3. Open a row’s detail for legs, POP model/confidence/data quality, regime, freshness, assumptions/limitations and the full score breakdown.
+4. **Configure weights** to change the seven ranking factors; the table re-ranks instantly from cached factors and weights persist.
+5. Save snapshots, compare up to 4 across symbols, export the visible table to CSV, refresh a single symbol, open its Sensibull chain/chart, or open the manual Builder hand-off.
+
+Every recommendation is timestamped (IST) with data age. “Real-time” means Sensibull feed latency through open/managed tabs, not a direct exchange feed.
+
+## Configuration guide
+
+- **Universe:** Settings → watchlist indices/stocks. Add/remove symbols; the dashboard and scanner use the actual configured count.
+- **Scanner:** pool size 8–12 and refresh interval in dashboard/Settings. Larger pools refresh faster but open more Sensibull tabs and make more requests — respect Sensibull rate limits.
+- **Weights:** dashboard → Configure weights (presets + reset to 25/20/20/10/10/10/5).
+- **Filters:** generator filters are explicit user choices only. There are no hidden capital, max-loss, POP or defined-risk rejection filters in the recommendation pipeline.
+- **Pricing/charges/margin:** broker charge preset and margin settings affect EV/ROI estimates; exact Sensibull margin can be fetched on demand where available and is display-only.
+- **Auto-open:** Settings → Auto-Open Important Pages (when-needed/startup/off, per-page toggles). Builder is never auto-opened.
+- **Notifications:** per-type toggles with a local log; notification pause never gates recommendations.
+
+## Known limitations
+
+- Live Sensibull integration must be verified in your authenticated Chrome after installation; Sensibull page/API changes can break extraction, in which case affected fields show unavailable/stale rather than fabricated values.
+- POP/EV are risk-neutral model estimates, not real-world probabilities or profit guarantees. Historical accuracy only feeds ranking with ≥30 closed samples; otherwise that factor is unavailable and renormalized.
+- Margin is an estimate unless exact Sensibull margin is fetched; ROI labels its denominator and is unavailable when neither defined max loss nor a reliable margin estimate exists.
+- Multi-expiry POP/EV uses a labelled approximation at the evaluation horizon.
+- Historical-chain backtest quality depends entirely on the imported file (survivorship/lookahead, fills and liquidity may differ from reality).
+- Dashboard generation runs bounded evaluation on the UI thread (≤360 candidates/symbol, debounced); very large custom universes may still feel slower on low-end machines.
+- No lint script is configured; verification is TypeScript strict typecheck + Vitest + production build (see `TEST_REPORT.md`).
+
+## Development & verification
+
 ```bash
-python scripts/gen-icons.py
+npm run typecheck   # TypeScript strict
+npm test            # Vitest
+npm run build       # production extension in dist/
 ```
+
+Audit/architecture/security documents: `AUDIT_REPORT.md`, `EXISTING_ARCHITECTURE.md`, `IMPLEMENTATION_PLAN.md`, `DATA_FLOW.md`, `SECURITY_REVIEW.md`, `TEST_REPORT.md`.
 
 ## Disclaimers
 
-- **Not Financial Advice**: SensiEdge is an analytical calculator and decision-support tool for educational and research use only. Options trading involves substantial risk of loss.
-- **Unofficial Tool**: SensiEdge is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Sensibull or any brokerage. Sensibull API schemas and UI layouts may change at any time.
-- **Privacy**: All market processing, strategy scoring, IndexedDB snapshots, and signal logs stay **local in your browser**. No external backend servers, analytics, or credential harvesting exist; the only network calls are to Sensibull domains, some authenticated and user-triggered (exact margin, Builder redirect, expiry fetch). POP/EV are **risk-neutral** model estimates priced off LTP, not real-world probabilities or executable prices — verify bid-ask before ordering.
+- **Not financial advice.** Educational/research decision support only. Options trading involves substantial risk of loss, including undefined-risk structures whose maximum loss is not capped.
+- **Unofficial tool.** Not affiliated with or endorsed by Sensibull or any brokerage. Sensibull schemas/UI may change at any time.
+- Verify live bid/ask, lot size, expiry, margin and charges in Sensibull/your broker before placing any manual order.
 
 ## License
 

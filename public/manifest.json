@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "SensiEdge \u2014 Sensibull Strategy Generator & Calculator",
   "version": "1.0.0",
-  "description": "Multi-tab Sensibull option chain, OI, PCR, IVP & Max Pain strategy generator with Black-76 pricing, Greeks, 2026 NSE charges, and adjustment simulator.",
+  "description": "Decision-support Sensibull strategy discovery: managed multi-tab scanning, POP/R:R/EV/ROI, balanced ranking. No automated trading.",
   "icons": {
     "16": "icons/icon16.png",
     "32": "icons/icon32.png",
@@ -27,7 +27,8 @@
     "sidePanel",
     "storage",
     "tabs",
-    "notifications"
+    "notifications",
+    "alarms"
   ],
   "host_permissions": [
     "https://web.sensibull.com/*",
@@ -59,8 +60,7 @@
         "https://sensibull.zerodha.com/*",
         "https://sensibull.angelbroking.com/*",
         "https://sensibull.upstox.com/*",
-        "https://sensibull.icicidirect.com/*",
-        "file:///*Sensibull*.html"
+        "https://sensibull.icicidirect.com/*"
       ],
       "js": [
         "bridge.js"

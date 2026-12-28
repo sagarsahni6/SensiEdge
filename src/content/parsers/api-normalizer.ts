@@ -1,6 +1,4 @@
 import type {
-  ActionSide,
-  BuilderCapturedLeg,
   BuilderCapturedState,
   ExpiryChainData,
   InstrumentMeta,
@@ -10,7 +8,8 @@ import type {
   SensibullPageKind,
 } from '../../types/market';
 import type { BridgeIngestEvent, TapMessageKind } from '../../types/messages';
-import { formatShortExpiry, guessLotSize, normalizeSymbol } from './utils';
+import { formatShortExpiry, normalizeSymbol } from './utils';
+import { isValidCalendarExpiry } from '../../engine/security-validation';
 import { extractBidAsk } from '../../engine/executable-pricing';
 import type { DecodedWsOptionChain, DecodedWsQuote } from '../ws-codec';
 
@@ -128,7 +127,8 @@ function extractUnderlyingFromDerivative(
       if (meta?.underlying) return normalizeSymbol(meta.underlying);
     }
   }
-  return normalizeSymbol(activeSymbolHint);
+  void activeSymbolHint;
+  return '';
 }
 
 export function ingestMetacachePayload(
@@ -164,7 +164,8 @@ export function ingestMetacachePayload(
             const leaf = asRecord(leafRaw);
             const tok = Number(leaf?.instrument_token ?? -1);
             if (Number.isFinite(tok) && tok > 0) {
-              metaIndex.byUnderlyingToken.set(tok, normalizeSymbol(symRaw));
+              const sym = normalizeSymbol(symRaw);
+              if (sym) metaIndex.byUnderlyingToken.set(tok, sym);
             }
           }
         }
@@ -184,6 +185,7 @@ export function ingestMetacachePayload(
     //   derivatives: { [expiry]: { FUT?: {...}, options: { [strikeStr]: { CE?: {...}, PE?: {...} } } } } }
     for (const [rawUnderlying, rawBlock] of Object.entries(derivatives)) {
       const underlying = normalizeSymbol(rawUnderlying);
+      if (!underlying) continue;
       let block: Record<string, unknown> | null = null;
       if (typeof rawBlock === 'string') {
         try {
@@ -196,7 +198,7 @@ export function ingestMetacachePayload(
       }
       if (!block) continue;
 
-      const defaultLot = Number(block.default_lot_size ?? guessLotSize(underlying)) || guessLotSize(underlying);
+      const defaultLot = Number(block.default_lot_size ?? 0) || 0;
       const defaultMult = Number(block.default_multiplier ?? 1) || 1;
       const defaultTick = Number(block.default_ticksize ?? block.default_tick_size ?? 0.05) || 0.05;
       const perExpiry = asRecord(block.derivatives);
@@ -225,15 +227,15 @@ export function ingestMetacachePayload(
         };
         metaIndex.byToken.set(token, meta);
         metaIndex.byTradingSymbol?.set(tradingsymbol, meta);
-        const list = metaIndex.bySymbol.get(underlying) ?? [];
+        const list = (metaIndex.bySymbol.get(underlying) ?? []).filter((m) => m.token !== token);
         list.push(meta);
-        metaIndex.bySymbol.set(underlying, list);
+        metaIndex.bySymbol.set(underlying, list.slice(-5000));
         collected.push(meta);
       };
 
       for (const [rawExp, rawExpVal] of Object.entries(perExpiry)) {
         const expiry = rawExp.slice(0, 10);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry)) continue;
+        if (!isValidCalendarExpiry(expiry)) continue;
         const expObj = asRecord(rawExpVal);
         if (!expObj) continue;
         const fut = asRecord(expObj.FUT);
@@ -276,8 +278,8 @@ export function normalizeTapMessage(
       url: pageUrl,
       title: pageTitle,
       source: 'API',
-      underlying: activeSymbolHint,
-      metas,
+      underlying: normalizeSymbol(activeSymbolHint) || metas[0].underlying,
+      metas: metas.slice(0, 20000),
       ts,
     };
   }
@@ -289,16 +291,18 @@ export function normalizeTapMessage(
     const perExpiry = asRecord(data.per_expiry_data);
     if (!perExpiry) return null;
     const underlying = extractUnderlyingFromDerivative(url, data, perExpiry, metaIndex, activeSymbolHint);
+    if (!underlying) return null;
 
     const chains: Record<string, ExpiryChainData> = {};
     const expiries = Object.keys(perExpiry).sort();
-    let lotSize = guessLotSize(underlying);
+    let lotSize = 0;
     let spotPrice: number | null = null;
     if (typeof data.underlying_price === 'number' && data.underlying_price > 0) {
       spotPrice = data.underlying_price;
     }
 
     for (const expiry of expiries) {
+      if (!isValidCalendarExpiry(expiry)) continue;
       const block = perExpiry[expiry] as RawExpiryBlock | undefined;
       if (!block || typeof block !== 'object') continue;
       const calls: Record<number, OptionContract> = {};
@@ -309,6 +313,7 @@ export function normalizeTapMessage(
       for (const raw of opts) {
         const token = Number(raw.token ?? raw.instrument_token ?? -1);
         const meta = token > 0 ? metaIndex.byToken.get(token) : undefined;
+        if (meta && (meta.underlying !== underlying || meta.expiry !== expiry)) continue;
         const rawType = (meta?.instrumentType ?? String(raw.instrument_type ?? '')).toUpperCase();
         if (rawType !== 'CE' && rawType !== 'PE') continue;
         const optionType = rawType as OptionType;
@@ -316,7 +321,7 @@ export function normalizeTapMessage(
         if (!Number.isFinite(strike) || strike <= 0) continue;
 
         const ls = meta?.lotSize ?? raw.lot_size ?? lotSize;
-        if (ls > 1) lotSize = ls;
+        if (ls > 0) lotSize = ls;
 
         const g = raw.greeks_with_iv;
         const iv = toIvDecimal(g?.iv);
@@ -341,7 +346,7 @@ export function normalizeTapMessage(
           ask: ba.ask,
           bidQty: ba.bidQty,
           askQty: ba.askQty,
-          quoteUpdatedAt: ba.bid !== null ? ts : undefined,
+          quoteUpdatedAt: undefined, // payload quote time unavailable; do not stamp receipt as quote time
           ltpChange: raw.ltp_change ?? null,
           oi,
           oiChange,
@@ -359,11 +364,13 @@ export function normalizeTapMessage(
                   iv,
                 }
               : null,
-          isLiquid: raw.is_liquid ?? true,
-          liquidityWarnings: Array.isArray(raw.liquidity_warnings) ? raw.liquidity_warnings : [],
+          isLiquid: raw.is_liquid ?? false,
+          liquidityWarnings: Array.isArray(raw.liquidity_warnings) ? raw.liquidity_warnings : raw.is_liquid === undefined ? ['Liquidity unavailable from source'] : [],
           lastTradeTime: raw.last_trade_time,
           source: 'API',
           updatedAt: ts,
+          dataUpdatedAt: ts,
+          receivedAt: ts,
         };
         if (optionType === 'CE') calls[strike] = contract;
         else puts[strike] = contract;
@@ -384,6 +391,8 @@ export function normalizeTapMessage(
         puts,
         source: 'API',
         updatedAt: ts,
+        dataUpdatedAt: ts,
+        receivedAt: ts,
       };
     }
 
@@ -397,7 +406,7 @@ export function normalizeTapMessage(
       underlying,
       spotPrice,
       lotSize,
-      availableExpiries: expiries,
+      availableExpiries: Object.keys(chains).sort(),
       chains,
       ts,
     };
@@ -409,9 +418,10 @@ export function normalizeTapMessage(
     if (!Array.isArray(data)) return null;
     const symMatch = url.match(/underlying_symbol=([^&]+)/i);
     const underlying = normalizeSymbol(symMatch ? decodeURIComponent(symMatch[1]) : activeSymbolHint);
+    if (!underlying) return null;
     const expiries = data
       .map((item) => (typeof item === 'string' ? item.slice(0, 10) : String(asRecord(item)?.expiry ?? '').slice(0, 10)))
-      .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s));
+      .filter(isValidCalendarExpiry);
     if (expiries.length === 0) return null;
     return {
       type: 'INGEST',
@@ -446,51 +456,8 @@ export function normalizeTapMessage(
       url: pageUrl,
       title: pageTitle,
       source: 'API',
-      underlying: activeSymbolHint,
+      underlying: normalizeSymbol(activeSymbolHint),
       builderState,
-      ts,
-    };
-  }
-
-  if (kind === 'user_positions_v2') {
-    const root = asRecord(payload);
-    const dataNode = asRecord(root?.payload)?.data ?? asRecord(root?.data)?.data ?? root?.data ?? root?.payload ?? payload;
-    const rows = Array.isArray(dataNode) ? dataNode : [];
-    const positions: BuilderCapturedLeg[] = [];
-    for (const raw of rows) {
-      const rec = asRecord(raw);
-      if (!rec) continue;
-      const qty = Number(rec.quantity ?? 0);
-      if (!Number.isFinite(qty) || qty === 0) continue;
-      const tradingsymbol = String(rec.trading_symbol ?? rec.tradingsymbol ?? '').trim();
-      if (!tradingsymbol) continue;
-      const meta = findMetaByTradingSymbol(metaIndex, tradingsymbol);
-      if (!meta) continue;
-      const lotSize = meta.lotSize || guessLotSize(meta.underlying);
-      const lots = Math.max(1, Math.round(Math.abs(qty) / lotSize));
-      const action: ActionSide = qty > 0 ? 'BUY' : 'SELL';
-      const entryRaw = Number(rec.open_position_avg_price ?? rec.average_price ?? 0);
-      positions.push({
-        tradingsymbol,
-        underlying: meta.underlying,
-        expiry: meta.expiry,
-        strike: meta.strike,
-        instrumentType: meta.instrumentType,
-        action,
-        lots,
-        lotSize,
-        entryPrice: Number.isFinite(entryRaw) && entryRaw > 0 ? entryRaw : 0,
-      });
-    }
-    if (positions.length === 0) return null;
-    return {
-      type: 'INGEST',
-      page: page === 'unknown' ? 'positions' : page,
-      url: pageUrl,
-      title: pageTitle,
-      source: 'API',
-      underlying: positions[0].underlying,
-      positions,
       ts,
     };
   }
@@ -521,7 +488,7 @@ export function normalizeTapMessage(
       const ltp = Number(rec.last_price ?? rec.lastPrice ?? rec.ltp ?? NaN);
       if (!Number.isFinite(ltp) || ltp < 0) continue;
       const ba = extractBidAsk(rec);
-      inferredSymbol = meta.underlying;
+      inferredSymbol ??= meta.underlying;
       partialContracts.push({
         token: meta.token,
         tradingsymbol: meta.tradingsymbol,
@@ -539,15 +506,15 @@ export function normalizeTapMessage(
         ask: ba.ask,
         bidQty: ba.bidQty,
         askQty: ba.askQty,
-        quoteUpdatedAt: ba.bid !== null ? ts : undefined,
+        quoteUpdatedAt: undefined,
         ltpChange: typeof rec.change === 'number' ? rec.change : null,
         oi: Number(rec.oi ?? rec.openInterest ?? 0),
         oiChange: Number(rec.oi_change ?? 0),
         volume: Number(rec.volume_traded ?? rec.volume ?? 0),
         iv: null,
         greeks: null,
-        isLiquid: true,
-        liquidityWarnings: [],
+        isLiquid: false,
+        liquidityWarnings: ['Liquidity unavailable from partial quote'],
         source: 'API',
         updatedAt: ts,
       });
@@ -559,7 +526,7 @@ export function normalizeTapMessage(
       url: pageUrl,
       title: pageTitle,
       source: 'API',
-      underlying: inferredSymbol ?? activeSymbolHint,
+      underlying: inferredSymbol ?? normalizeSymbol(activeSymbolHint),
       partialContracts,
       ts,
     };
@@ -608,7 +575,7 @@ export function normalizeTapMessage(
       if (!node) return;
       if (typeof node === 'string') {
         const s = node.trim().toUpperCase();
-        if (s.length >= 4) blocked.add(s);
+        if (/^[A-Z0-9&._|:-]{4,128}$/.test(s)) blocked.add(s);
         return;
       }
       if (Array.isArray(node)) {
@@ -639,8 +606,8 @@ export function normalizeTapMessage(
       url: pageUrl,
       title: pageTitle,
       source: 'API',
-      underlying: activeSymbolHint,
-      blockedStrikes: Array.from(blocked),
+      underlying: normalizeSymbol(activeSymbolHint),
+      blockedStrikes: Array.from(blocked).slice(0, 5000),
       ts,
     };
   }
@@ -654,7 +621,7 @@ export function normalizeTapMessage(
       const meta = metaIndex.byToken.get(q.instrumentToken);
       if (!meta || (meta.instrumentType !== 'CE' && meta.instrumentType !== 'PE')) continue;
       if (!Number.isFinite(q.lastPrice) || q.lastPrice < 0) continue;
-      inferredSymbol = meta.underlying;
+      inferredSymbol ??= meta.underlying;
       const ba = extractBidAsk({ depth: q.depth });
       partialContracts.push({
         token: meta.token,
@@ -673,17 +640,19 @@ export function normalizeTapMessage(
         ask: ba.ask,
         bidQty: ba.bidQty,
         askQty: ba.askQty,
-        quoteUpdatedAt: ba.bid !== null ? ts : undefined,
+        quoteUpdatedAt: undefined,
         ltpChange: Number.isFinite(q.change) ? q.change : null,
         oi: typeof q.oi === 'number' && Number.isFinite(q.oi) ? q.oi : 0,
         oiChange: 0,
         volume: typeof q.volume === 'number' && Number.isFinite(q.volume) ? q.volume : 0,
         iv: null,
         greeks: null,
-        isLiquid: true,
-        liquidityWarnings: [],
+        isLiquid: false,
+        liquidityWarnings: ['Liquidity unavailable from partial quote'],
         source: 'WS',
         updatedAt: ts,
+        dataUpdatedAt: typeof q.timestampEpochSec === 'number' && q.timestampEpochSec > 0 ? q.timestampEpochSec * 1000 : ts,
+        receivedAt: ts,
       });
     }
     if (partialContracts.length === 0) return null;
@@ -693,7 +662,7 @@ export function normalizeTapMessage(
       url: pageUrl,
       title: pageTitle,
       source: 'WS',
-      underlying: inferredSymbol ?? activeSymbolHint,
+      underlying: inferredSymbol ?? normalizeSymbol(activeSymbolHint),
       partialContracts,
       ts,
     };
@@ -701,8 +670,8 @@ export function normalizeTapMessage(
 
   if (kind === 'ws_option_chain') {
     const oc = payload as DecodedWsOptionChain | null;
-    if (!oc || !oc.expiry || !oc.chain) return null;
-    let underlying: string | null = metaIndex.byToken.get(oc.underlyingToken)?.underlying ?? null;
+    if (!oc || !isValidCalendarExpiry(oc.expiry) || !oc.chain) return null;
+    let underlying: string | null = metaIndex.byUnderlyingToken?.get(oc.underlyingToken) ?? metaIndex.byToken.get(oc.underlyingToken)?.underlying ?? null;
     if (!underlying) {
       for (const entry of Object.values(oc.chain)) {
         const tok = Number(entry.call?.token ?? entry.put?.token ?? -1);
@@ -713,8 +682,9 @@ export function normalizeTapMessage(
         }
       }
     }
-    const sym = normalizeSymbol(underlying ?? activeSymbolHint);
-    const lotSize = metaIndex.bySymbol.get(sym)?.[0]?.lotSize ?? guessLotSize(sym);
+    const sym = normalizeSymbol(underlying ?? '');
+    if (!sym) return null;
+    const lotSize = metaIndex.bySymbol.get(sym)?.find((m) => m.lotSize > 0)?.lotSize ?? 0;
     const calls: Record<number, OptionContract> = {};
     const puts: Record<number, OptionContract> = {};
 
@@ -737,6 +707,7 @@ export function normalizeTapMessage(
         if (!Number.isFinite(ltp) || ltp < 0) return null;
         const token = Number(rawSide.token ?? -1);
         const meta = token > 0 ? metaIndex.byToken.get(token) : undefined;
+        if (meta && (meta.underlying !== sym || meta.expiry !== oc.expiry || meta.instrumentType !== side || meta.strike !== strike)) return null;
         const oi = Number(rawSide.oi ?? 0);
         const oiChange = Number(rawSide.oi_change ?? 0);
         const prevOi = oi - oiChange;
@@ -759,7 +730,7 @@ export function normalizeTapMessage(
           ask: ba.ask,
           bidQty: ba.bidQty,
           askQty: ba.askQty,
-          quoteUpdatedAt: ba.bid !== null ? ts : undefined,
+          quoteUpdatedAt: undefined, // payload quote time unavailable; do not stamp receipt as quote time
           ltpChange: typeof rawSide.ltp_change === 'number' ? rawSide.ltp_change : null,
           oi,
           oiChange,
@@ -776,8 +747,8 @@ export function normalizeTapMessage(
                   iv,
                 }
               : null,
-          isLiquid: rawSide.is_liquid ?? true,
-          liquidityWarnings: Array.isArray(rawSide.liquidity_warnings) ? rawSide.liquidity_warnings : [],
+          isLiquid: rawSide.is_liquid ?? false,
+          liquidityWarnings: Array.isArray(rawSide.liquidity_warnings) ? rawSide.liquidity_warnings : rawSide.is_liquid === undefined ? ['Liquidity unavailable from source'] : [],
           source: 'WS',
           updatedAt: ts,
         };
@@ -845,7 +816,7 @@ export function normalizeTapMessage(
       if (!meta || (meta.instrumentType !== 'CE' && meta.instrumentType !== 'PE')) continue;
       const ltp = Number(rec.last_price ?? rec.ltp ?? NaN);
       if (!Number.isFinite(ltp) || ltp < 0) continue;
-      inferredSymbol = meta.underlying;
+      inferredSymbol ??= meta.underlying;
       const ba = extractBidAsk(rec);
       partialContracts.push({
         token,
@@ -864,17 +835,19 @@ export function normalizeTapMessage(
         ask: ba.ask,
         bidQty: ba.bidQty,
         askQty: ba.askQty,
-        quoteUpdatedAt: ba.bid !== null ? ts : undefined,
+        quoteUpdatedAt: undefined,
         ltpChange: typeof rec.change === 'number' ? rec.change : null,
         oi: Number(rec.oi ?? 0),
         oiChange: Number(rec.oi_change ?? 0),
         volume: Number(rec.volume_traded ?? rec.volume ?? 0),
         iv: null,
         greeks: null,
-        isLiquid: true,
-        liquidityWarnings: [],
+        isLiquid: false,
+        liquidityWarnings: ['Liquidity unavailable from partial quote'],
         source: 'WS',
         updatedAt: ts,
+        dataUpdatedAt: ts,
+        receivedAt: ts,
       });
     }
     if (partialContracts.length === 0) return null;
@@ -884,7 +857,7 @@ export function normalizeTapMessage(
       url: pageUrl,
       title: pageTitle,
       source: 'WS',
-      underlying: inferredSymbol ?? activeSymbolHint,
+      underlying: inferredSymbol ?? normalizeSymbol(activeSymbolHint),
       partialContracts,
       ts,
     };

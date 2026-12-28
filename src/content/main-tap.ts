@@ -1,5 +1,6 @@
 import type { TapMessageKind } from '../types/messages';
 import { decodeSensibullWsFrame } from './ws-codec';
+import { validateActiveFetchUrl } from '../engine/security-validation';
 
 /**
  * MAIN-world passive interceptor for Sensibull pages.
@@ -14,7 +15,8 @@ import { decodeSensibullWsFrame } from './ws-codec';
 
   const NONCE = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-  // Expose nonce on a transient event so ISOLATED bridge can authenticate messages
+  // Nonce correlates bridge/tap messages only. It is page-observable and
+  // must never be treated as authentication; SW validates all ingest.
   window.dispatchEvent(new CustomEvent('sensiedge:tap-ready', { detail: { nonce: NONCE } }));
 
   const MATCHERS: Array<{ kind: TapMessageKind; re: RegExp }> = [
@@ -27,7 +29,6 @@ import { decodeSensibullWsFrame } from './ws-codec';
     { kind: 'calculate_margin_v5', re: /\/v1\/compute\/\d+\/broker_data\/calculate_margin_v5/i },
     { kind: 'calculate_margin_v4', re: /\/v1\/compute\/\d+\/broker_data\/calculate_margin_v4/i },
     { kind: 'calculate_margin_v3', re: /\/v1\/calculate_margin_v3/i },
-    { kind: 'user_positions_v2', re: /\/(?:v1\/compute\/\d+\/broker_data|v1)\/user_positions_v2/i },
     { kind: 'blocked_strikes', re: /\/v1\/compute\/cache\/blocked_strikes\//i },
   ];
 
@@ -48,15 +49,21 @@ import { decodeSensibullWsFrame } from './ws-codec';
   const metaLookup = new Map<string, RawMetaEntry>();
   const underlyerTokenBySymbol = new Map<string, number>();
   const fetchedBrokers = new Set<string>();
+  const metacacheNegativeCache = new Map<string, number>();
+  const ensureInFlight = new Map<string, Promise<void>>();
+  function httpError(label: string, res: Response): Error {
+    const retryAfter = res.headers.get('retry-after');
+    return new Error(`${label} HTTP ${res.status}${retryAfter ? ` Retry-After ${retryAfter}` : ''}`);
+  }
   let lastBrokerId: string | null = null;
 
   function inferBrokerIdFromHost(): string[] {
     const h = window.location.hostname.toLowerCase();
-    if (h.includes('zerodha')) return ['1', '2', '0'];
-    if (h.includes('angel')) return ['9', '1', '0'];
-    if (h.includes('upstox')) return ['8', '1', '0'];
-    if (h.includes('icici')) return ['6', '1', '0'];
-    return lastBrokerId ? [lastBrokerId, '1', '2', '0'] : ['1', '2', '0', '9', '8', '6'];
+    if (h.includes('zerodha')) return ['1'];
+    if (h.includes('angel')) return ['9'];
+    if (h.includes('upstox')) return ['8'];
+    if (h.includes('icici')) return ['6'];
+    return lastBrokerId ? [lastBrokerId] : ['1']; // no broker-guessing multiplication
   }
 
   function parseMetacacheDerivatives(derivativesMap: Record<string, unknown>): void {
@@ -78,7 +85,7 @@ import { decodeSensibullWsFrame } from './ws-codec';
       }
       if (!block) continue;
 
-      const defaultLotSize = Number(block.default_lot_size ?? 1) || 1;
+      const defaultLotSize = Number(block.default_lot_size ?? 0) || 0;
       const defaultMultiplier = Number(block.default_multiplier ?? 1) || 1;
       const defaultTickSize = Number(block.default_ticksize ?? block.default_tick_size ?? 0.05) || 0.05;
       const perExpiry =
@@ -117,7 +124,7 @@ import { decodeSensibullWsFrame } from './ws-codec';
               exchange: String(
                 leaf.exchange ?? (underlying === 'SENSEX' || underlying === 'BANKEX' ? 'BFO' : 'NFO'),
               ),
-              lot_size: Number(leaf.lot_size || defaultLotSize) || 1,
+              lot_size: Number(leaf.lot_size || defaultLotSize) || 0,
               multiplier: Number(leaf.multiplier || defaultMultiplier) || 1,
               tick_size: Number(leaf.tick_size || defaultTickSize) || 0.05,
               strike,
@@ -346,7 +353,6 @@ import { decodeSensibullWsFrame } from './ws-codec';
 
   // 4. Listen for explicit user-triggered read-only fetches (allowlisted oxide URLs only)
   //    and explicit "Open in Sensibull Builder" requests using Sensibull's own builder_redirect_id flow.
-  const ALLOWED_ACTIVE_FETCH = /^https:\/\/oxide\.sensibull\.com\/v1\/compute\/(?:cache\/live_derivative_prices\/[A-Za-z0-9_&-]+|cache\/instrument_metacache\/\d+|[A-Za-z0-9_&-]+\/get_expiries)/i;
 
   interface BuilderInputLeg {
     tradingsymbol?: string;
@@ -360,8 +366,10 @@ import { decodeSensibullWsFrame } from './ws-codec';
     iv?: number;
   }
 
-  async function ensureMetacacheForSymbol(underlying: string): Promise<void> {
+  async function ensureMetacacheForSymbolInner(underlying: string): Promise<void> {
     const u = underlying.toUpperCase();
+    const negativeUntil = metacacheNegativeCache.get(u) ?? 0;
+    if (negativeUntil > Date.now()) return;
     const hasDerivs = Array.from(metaLookup.keys()).some((k) => k.startsWith(`${u}|`));
     const hasToken = underlyerTokenBySymbol.has(u);
     if (hasDerivs && hasToken) return;
@@ -379,6 +387,7 @@ import { decodeSensibullWsFrame } from './ws-codec';
             method: 'GET',
             credentials: 'include',
           });
+          if (r.status === 401 || r.status === 403 || r.status === 429) throw httpError('Metacache', r);
           if (r.ok) {
             const json = await r.json();
             lastBrokerId = bid;
@@ -404,6 +413,7 @@ import { decodeSensibullWsFrame } from './ws-codec';
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ underlyer_list: [u] }),
           });
+          if (addonRes.status === 401 || addonRes.status === 403 || addonRes.status === 429) throw httpError('Metacache addon', addonRes);
           if (addonRes.ok) {
             const addonJson = await addonRes.json();
             emit('instrument_metacache_addon', addonUrl, addonJson);
@@ -414,6 +424,17 @@ import { decodeSensibullWsFrame } from './ws-codec';
         }
       }
     }
+  }
+
+  async function ensureMetacacheForSymbol(underlying: string): Promise<void> {
+    const u = underlying.toUpperCase();
+    const existing = ensureInFlight.get(u);
+    if (existing) return existing;
+    const promise = ensureMetacacheForSymbolInner(u).then(() => {
+      if (!Array.from(metaLookup.keys()).some((k) => k.startsWith(`${u}|`))) metacacheNegativeCache.set(u, Date.now() + 5 * 60_000);
+    }).finally(() => ensureInFlight.delete(u));
+    ensureInFlight.set(u, promise);
+    return promise;
   }
 
   async function buildStrategyInSensibull(underlying: string, legs: BuilderInputLeg[]): Promise<{ url: string; redirectId: string }> {
@@ -445,7 +466,8 @@ import { decodeSensibullWsFrame } from './ws-codec';
       if (!Number.isInteger(l.lots) || l.lots < 1 || l.lots > 4) {
         throw new Error(`Invalid lots (${l.lots}) for ${u} ${l.strike}${l.optionType}: 1-lot lock allows integer 1-4 (ratio legs).`);
       }
-      const lotSize = meta.lot_size || l.lotSize || 1;
+      const lotSize = meta.lot_size || l.lotSize || 0;
+      if (!lotSize) throw new Error(`Lot size unavailable for ${u}; Builder hand-off aborted rather than guessing.`);
       const ivPct = l.iv !== undefined && l.iv > 0 ? (l.iv < 1.5 ? l.iv * 100 : l.iv) : 0;
       return {
         instrumentSymbol: meta.tradingsymbol,
@@ -462,8 +484,8 @@ import { decodeSensibullWsFrame } from './ws-codec';
         quantity: l.lots,
         entryPrice: Number(l.entryPrice.toFixed(2)),
         iv: Number(ivPct.toFixed(2)),
-        isLiquid: true,
-        liquidityWarnings: [],
+        isLiquid: false,
+        liquidityWarnings: ['Liquidity unavailable from SensiEdge capture'],
         isSelected: true,
         isInitialized: false,
         tag: `leg:${meta.tradingsymbol}`,
@@ -498,7 +520,7 @@ import { decodeSensibullWsFrame } from './ws-codec';
     });
 
     if (!res.ok) {
-      throw new Error(`Sensibull Portal API returned HTTP ${res.status}. Make sure you are logged into Sensibull.`);
+      throw httpError('Sensibull Portal API', res);
     }
 
     const json = (await res.json()) as { data?: string; payload?: { data?: string } } | string;
@@ -538,7 +560,8 @@ import { decodeSensibullWsFrame } from './ws-codec';
       const meta =
         (l.tradingsymbol ? metaLookup.get(`SYM|${l.tradingsymbol}`) : undefined) ??
         metaLookup.get(`${u}|${l.expiry}|${l.strike}|${l.optionType}`);
-      const lotSize = meta?.lot_size || l.lotSize || 1;
+      const lotSize = meta?.lot_size || l.lotSize || 0;
+      if (!lotSize) throw new Error(`Lot size unavailable for ${u}; exact margin unavailable rather than guessed.`);
       const qty = Math.min(4, Math.max(1, Math.round(l.lots))) * lotSize;
       const exchange = meta?.exchange || (u === 'SENSEX' || u === 'BANKEX' ? 'BFO' : 'NFO');
       return {
@@ -558,7 +581,8 @@ import { decodeSensibullWsFrame } from './ws-codec';
       const meta =
         (l.tradingsymbol ? metaLookup.get(`SYM|${l.tradingsymbol}`) : undefined) ??
         metaLookup.get(`${u}|${l.expiry}|${l.strike}|${l.optionType}`);
-      const lotSize = meta?.lot_size || l.lotSize || 1;
+      const lotSize = meta?.lot_size || l.lotSize || 0;
+      if (!lotSize) throw new Error(`Lot size unavailable for ${u}; exact margin unavailable rather than guessed.`);
       const qty = Math.min(4, Math.max(1, Math.round(l.lots))) * lotSize;
       return {
         trade_type: 'new_trade',
@@ -616,7 +640,8 @@ import { decodeSensibullWsFrame } from './ws-codec';
             body: JSON.stringify(attempt.body),
           });
           if (!res.ok) {
-            lastErr = `Margin API (${attempt.ver}) HTTP ${res.status}`;
+            lastErr = httpError(`Margin API (${attempt.ver})`, res).message;
+            if (res.status === 401 || res.status === 403 || res.status === 429) throw new Error(lastErr);
             continue;
           }
           const parsed = parseMarginPayload((await res.json()) as Record<string, unknown>);
@@ -638,7 +663,7 @@ import { decodeSensibullWsFrame } from './ws-codec';
       method: 'GET',
       credentials: 'include',
     });
-    if (!res.ok) throw new Error(`Blocked strikes HTTP ${res.status}`);
+    if (!res.ok) throw httpError('Blocked strikes', res);
     const json = await res.json();
     emit('blocked_strikes', 'https://oxide.sensibull.com/v1/compute/cache/blocked_strikes/1', json);
   }
@@ -652,7 +677,7 @@ import { decodeSensibullWsFrame } from './ws-codec';
     }
     const url = `https://oxide.sensibull.com/v1/compute/cache/live_derivative_prices/${token}?get_nse_feed=false`;
     const res = await origFetch(url, { method: 'GET', credentials: 'include' });
-    if (!res.ok) throw new Error(`${u} HTTP ${res.status}`);
+    if (!res.ok) throw httpError(u, res);
     const json = await res.json();
     emit('live_derivative_prices', url, json);
   }
@@ -759,7 +784,8 @@ import { decodeSensibullWsFrame } from './ws-codec';
     }
 
     if (msg.command === 'active-fetch' && msg.url && msg.requestId) {
-      if (!ALLOWED_ACTIVE_FETCH.test(msg.url)) {
+      const validatedUrl = validateActiveFetchUrl(msg.url);
+      if (!validatedUrl) {
         window.postMessage(
           {
             source: 'sensiedge-tap-reply',
@@ -772,12 +798,12 @@ import { decodeSensibullWsFrame } from './ws-codec';
         );
         return;
       }
-      origFetch(msg.url, { method: 'GET', credentials: 'include' })
+      origFetch(validatedUrl, { method: 'GET', credentials: 'include' })
         .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          if (!res.ok) throw httpError('Active fetch', res);
           const data = await res.json();
-          const kind = matchUrl(msg.url!);
-          if (kind) emit(kind, msg.url!, data);
+          const kind = matchUrl(validatedUrl);
+          if (kind) emit(kind, validatedUrl, data);
           window.postMessage(
             {
               source: 'sensiedge-tap-reply',

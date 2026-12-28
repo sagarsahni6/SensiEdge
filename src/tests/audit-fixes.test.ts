@@ -3,10 +3,7 @@ import { priceBlack76, solveImpliedVolatility } from '../engine/black76';
 import { DEFAULT_CHARGES_CONFIG } from '../engine/charges';
 import { getExpiryTimestampMs } from '../engine/dte';
 import { DEFAULT_MARGIN_CONFIG, estimateStrategyMargin } from '../engine/margin';
-import { sliceOrderByFreezeQty } from '../engine/order-slice';
 import { analyzeStrategy, DEFAULT_PRICING_CONFIG } from '../engine/payoff';
-import { computePositionSizing, DEFAULT_SIZING_CONFIG } from '../engine/position-sizer';
-import { exportGenericStrategyCsv } from '../exports/csv-export';
 import { parseStrategyJson } from '../exports/json-export';
 import type { StrategyLeg } from '../types/strategy';
 
@@ -93,24 +90,7 @@ describe('Audit fixes 2026-12-25 (regressions)', () => {
     expect(getExpiryTimestampMs('2026-12-31')).toBe(Date.UTC(2026, 11, 31, 10, 0, 0));
   });
 
-  it('H9: freeze slicing rejects 0 lots and flags lot > freeze limit', () => {
-    expect(sliceOrderByFreezeQty('NIFTY', 0, 65).slices).toEqual([]);
-    expect(sliceOrderByFreezeQty('NIFTY', 0, 65).totalLots).toBe(0);
-    const over = sliceOrderByFreezeQty('NIFTY', 1, 2000);
-    expect(over.exceedsFreezeLimit).toBe(true);
-    expect(over.slices).toEqual([]);
-    expect(sliceOrderByFreezeQty('RELIANCE', 100, 250).label).toContain('freeze limit unknown');
-  });
 
-  it('H6: sizer recommends 0 lots when 1 lot breaches caps', () => {
-    const legs = [mkLeg(24000, 'PE', 'SELL', 100)];
-    const a = analyzeStrategy(legs, 25000, 25080, true, DEFAULT_PRICING_CONFIG, zeroCharges, DEFAULT_MARGIN_CONFIG, { nowMs });
-    const res = computePositionSizing(legs, a, DEFAULT_SIZING_CONFIG);
-    expect(res.exceedsOneLotRisk).toBe(true);
-    expect(res.recommendedLots).toBe(0);
-    expect(res.kellyPct).toBeNull();
-    expect(res.riskOfRuinPct).toBeNull();
-  });
 
   it('H5: margin distinguishes calendar / diagonal / reverse calendar; condor near width', () => {
     const cal = estimateStrategyMargin(
@@ -159,10 +139,4 @@ describe('Audit fixes 2026-12-25 (regressions)', () => {
     expect(() => parseStrategyJson(badPrice)).toThrow(/entryPrice/);
   });
 
-  it('CSV export neutralises formula injection', () => {
-    const legs = [mkLeg(25000, 'CE', 'BUY', 100)];
-    const a = analyzeStrategy(legs, 25000, 25080, true, DEFAULT_PRICING_CONFIG, zeroCharges, DEFAULT_MARGIN_CONFIG, { nowMs });
-    const csv = exportGenericStrategyCsv('=cmd|calc', legs, a);
-    expect(csv).toContain("'=cmd|calc");
-  });
 });

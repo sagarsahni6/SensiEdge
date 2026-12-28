@@ -27,10 +27,10 @@ const plan = (over: Partial<Parameters<typeof planAutoOpen>[0]> = {}) =>
   });
 
 describe('auto-open settings hydration', () => {
-  it('defaults: when-needed, core on, positions + pin off', () => {
+  it('defaults: when-needed, core on, pin off; positions removed', () => {
     expect(DEFAULT_AUTO_OPEN_SETTINGS).toEqual({
       mode: 'when-needed', optionChain: true, liveCharts: true,
-      openInterest: true, positions: false, pinTabs: false,
+      openInterest: true, pinTabs: false,
     });
     expect(DEFAULT_PROFIT_SETTINGS.autoOpen).toEqual(DEFAULT_AUTO_OPEN_SETTINGS);
     expect(DEFAULT_SETTINGS.profit.autoOpen).toEqual(DEFAULT_AUTO_OPEN_SETTINGS);
@@ -39,7 +39,7 @@ describe('auto-open settings hydration', () => {
     expect(normalizeAutoOpenSettings(undefined)).toEqual(DEFAULT_AUTO_OPEN_SETTINGS);
     expect(normalizeAutoOpenSettings({ mode: 'bogus', positions: 'yes' })).toEqual(DEFAULT_AUTO_OPEN_SETTINGS);
     expect(normalizeAutoOpenSettings({ mode: 'off', positions: true, pinTabs: true })).toMatchObject({
-      mode: 'off', positions: true, pinTabs: true, optionChain: true,
+      mode: 'off', pinTabs: true, optionChain: true,
     });
   });
 });
@@ -145,27 +145,14 @@ describe('auto-open planner', () => {
     expect(cooled.actions.find((a) => a.kind === 'option-chain')?.type).toBe('suppressed');
   });
 
-  it('Positions is contextual + default-off; Builder is never planned', () => {
-    expect(plan({ includePositions: true }).desired).not.toContain('positions');
-    const exit = plan({
-      trigger: 'exit-risk', includePositions: true,
-      settings: { ...settings, positions: true },
-    });
-    expect(exit.desired).toEqual(['positions']);
-    expect(exit.actions[0]).toMatchObject({ type: 'open', url: 'https://web.sensibull.com/positions' });
-
-    const manualWithPositions = plan({
-      trigger: 'manual', manual: true, settings: { ...settings, positions: true },
-    });
-    expect(manualWithPositions.desired).toContain('positions');
-    expect(plan({ settings: { ...settings, positions: true } }).desired).not.toContain('positions');
+  it('Positions is never planned; Builder is never planned', () => {
     const suite = plan({ trigger: 'open-suite', manual: true, manualScope: 'core-suite' });
     expect(suite.desired).toEqual(['option-chain', 'live-options-charts', 'open-interest']);
-    for (const p of [plan(), suite, exit]) {
+    for (const p of [plan(), suite]) {
+      expect(JSON.stringify(p.actions)).not.toContain('positions');
       expect(JSON.stringify(p.actions)).not.toContain('option-strategy-builder');
     }
   });
-
   it('page toggles are honoured', () => {
     const p = plan({ settings: { ...settings, liveCharts: false, openInterest: false } });
     expect(p.desired).toEqual(['option-chain']);
@@ -189,7 +176,7 @@ describe('auto-open URL allowlist + symbol sanitisation', () => {
   it('parses page kind + symbol symbol-aware', () => {
     expect(parseSensibullTabUrl('https://web.sensibull.com/open-interest/oi-change-vs-strike?tradingsymbol=BANKNIFTY'))
       .toMatchObject({ kind: 'open-interest', symbol: 'BANKNIFTY' });
-    expect(parseSensibullTabUrl('https://web.sensibull.com/positions')).toMatchObject({ kind: 'positions' });
+    expect(parseSensibullTabUrl('https://web.sensibull.com/positions')).toMatchObject({ kind: 'other' });
     expect(parseSensibullTabUrl('https://example.com/option-chain?tradingsymbol=NIFTY')).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ import { DEFAULT_CHARGES_CONFIG } from '../engine/charges';
 import { DEFAULT_MARGIN_CONFIG } from '../engine/margin';
 import { DEFAULT_PRICING_CONFIG } from '../engine/payoff';
 import { buildAutoSuggestReport } from '../engine/advisor';
-import { DEFAULT_FILTERS } from '../store/useAppStore';
+import { DEFAULT_GENERATOR_FILTERS as DEFAULT_FILTERS } from '../engine/generator';
 import type { ExpiryChainData, OptionContract, UnderlyingMarketState } from '../types/market';
 
 function mkChain(expiry: string, T: number, fwd: number, atmIv: number): ExpiryChainData {
@@ -54,7 +54,7 @@ function mkChain(expiry: string, T: number, fwd: number, atmIv: number): ExpiryC
 describe('Auto-Suggest Advisor & Guardrails', () => {
   const nowMs = Date.UTC(2026, 11, 25, 10, 0, 0);
 
-  it('produces Best Index + Best Stock + 4 profile cards with thesis & exit plan', () => {
+  it('produces Best Index + Best Stock + winner-category cards with thesis, no sizing/exit', () => {
     const nifty: UnderlyingMarketState = {
       underlying: 'NIFTY',
       isIndex: true,
@@ -98,13 +98,15 @@ describe('Auto-Suggest Advisor & Guardrails', () => {
 
     expect(report.bestIndex?.symbol).toBe('NIFTY');
     expect(report.bestStock?.symbol).toBe('RELIANCE');
-    expect(report.verdict).toBe('HIGH_CONVICTION');
+    expect(report.status).toBe('RANKED');
     expect(report.recommendations.length).toBeGreaterThanOrEqual(3);
     expect(report.recommendations[0].thesis.length).toBeGreaterThan(0);
-    expect(report.recommendations[0].exitPlan.takeProfitInr).toBeGreaterThan(0);
+    expect(report.winnerCategories.length).toBeGreaterThan(0);
+    expect(report.recommendations[0]).not.toHaveProperty('sizing');
+    expect(report.recommendations[0]).not.toHaveProperty('exitPlan');
   });
 
-  it('strips naked short-vol families on active HIGH event flags', () => {
+  it('labels HIGH event flags without stripping families', () => {
     const nifty: UnderlyingMarketState = {
       underlying: 'NIFTY',
       isIndex: true,
@@ -135,8 +137,7 @@ describe('Auto-Suggest Advisor & Guardrails', () => {
       nowMs,
     );
 
-    for (const r of report.recommendations) {
-      expect(['short_straddle', 'short_strangle', 'call_ratio_spread', 'put_ratio_spread']).not.toContain(r.strategy.family);
-    }
+    expect(report.reasons.join(' ')).toMatch(/Event within 5d: Budget/);
+    expect(report.recommendations.length).toBeGreaterThan(0);
   });
 });

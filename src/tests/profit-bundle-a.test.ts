@@ -2,19 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { priceBlack76 } from '../engine/black76';
 import { DEFAULT_CHARGES_CONFIG } from '../engine/charges';
 import {
-  basketExecutionQuality,
+  quoteExecutionQuality,
   executableEntryPrice,
   extractBidAsk,
   suggestedLimitPrice,
 } from '../engine/executable-pricing';
 import { assessFreshness } from '../engine/freshness';
 import { rankGlobalTopStrategies } from '../engine/global-ranking';
-import { computeJournalStats, familyDemotions, type JournalEntry } from '../engine/journal';
+import { calibrationReport, computeJournalStats, historicalAccuracyByFamily, type JournalEntry } from '../engine/journal';
 import { DEFAULT_MARGIN_CONFIG } from '../engine/margin';
 import { DEFAULT_PRICING_CONFIG } from '../engine/payoff';
-import { solveTargetSpec } from '../engine/target-solver';
 import { DEFAULT_INDEX_WATCHLIST, DEFAULT_STOCK_WATCHLIST } from '../engine/watchlist';
-import { DEFAULT_FILTERS } from '../store/useAppStore';
+import { DEFAULT_GENERATOR_FILTERS as DEFAULT_FILTERS } from '../engine/generator';
 import type { ExpiryChainData, OptionContract, UnderlyingMarketState } from '../types/market';
 import type { StrategyLeg } from '../types/strategy';
 
@@ -73,16 +72,16 @@ describe('Bundle A — executable pricing', () => {
     expect(suggestedLimitPrice(c, 'SELL')).toBeCloseTo(10.95);
   });
 
-  it('basket quality grades spread and sums slippage vs mid', () => {
+  it('quote execution quality grades spread and sums slippage vs mid', () => {
     const leg = (spreadPct: number): StrategyLeg => ({
       id: 'x', underlying: 'NIFTY', expiry: '2026-12-29', strike: 25000, optionType: 'CE',
       action: 'BUY', lots: 1, lotSize: 65, entryPrice: 101, currentLtp: 100, iv: 0.12,
       forwardPrice: 25000, bid: 99, ask: 101, midPrice: 100, spreadPct, priceSource: 'EXECUTABLE',
     });
-    const q = basketExecutionQuality([leg(2), leg(2)]);
+    const q = quoteExecutionQuality([leg(2), leg(2)]);
     expect(q.grade).toBe('B');
     expect(q.slippageInr).toBe(130);
-    expect(basketExecutionQuality([{ ...leg(2), priceSource: 'LTP', spreadPct: null }]).grade).toBe('N/A');
+    expect(quoteExecutionQuality([{ ...leg(2), priceSource: 'LTP', spreadPct: null }]).grade).toBe('N/A');
   });
 });
 
@@ -112,15 +111,21 @@ describe('Bundle A — journal calibration & demotion', () => {
     expect(stats.overall.winRatePct).toBe(50);
     expect(stats.overall.calibrationErrorPts).toBe(-20);
   });
-  it('demotes only at >=30 closed with negative expectancy', () => {
+  it('history factor unavailable below 30 closed; shrunk score at >=30', () => {
     const few = Array.from({ length: 29 }, (_, i) => entry(i, -100));
-    expect(familyDemotions(few).size).toBe(0);
+    expect(historicalAccuracyByFamily(few).iron_condor).toBeNull();
     const many = Array.from({ length: 30 }, (_, i) => entry(i, -100));
-    expect(familyDemotions(many).get('iron_condor')?.n).toBe(30);
+    const score = historicalAccuracyByFamily(many).iron_condor;
+    expect(score).not.toBeNull();
+    expect(score!).toBeLessThan(50);
+    const report = calibrationReport(many);
+    expect(report.sufficient).toBe(true);
+    expect(report.overall.brierScore).not.toBeNull();
+    expect(report.bySymbol[0].label).toBe('NIFTY');
   });
 });
 
-describe('Bundle A — target solver + global ranking + watchlist', () => {
+describe('Bundle A — global ranking + watchlist', () => {
   it('watchlist is top-50 stocks + 6 indices incl BANKEX', () => {
     expect(DEFAULT_STOCK_WATCHLIST.length).toBe(50);
     expect(new Set(DEFAULT_STOCK_WATCHLIST).size).toBe(50);
@@ -128,23 +133,8 @@ describe('Bundle A — target solver + global ranking + watchlist', () => {
     expect(DEFAULT_INDEX_WATCHLIST.length).toBe(6);
   });
 
-  it('solver returns Pareto + honest note; capital % beside margin %', () => {
-    const res = solveTargetSpec({
-      market: mkMarket('NIFTY', 25300, 65),
-      baseFilters: DEFAULT_FILTERS,
-      pricing: DEFAULT_PRICING_CONFIG, charges: DEFAULT_CHARGES_CONFIG, margin: DEFAULT_MARGIN_CONFIG,
-      spec: { capital: 500_000, maxLossPctCapital: 3, targetProfitPctCapital: 8, popFloorPct: 20 },
-      nowMs: NOW,
-    });
-    expect(res.pareto.length).toBeGreaterThan(0);
-    expect(res.note.length).toBeGreaterThan(10);
-    for (const c of res.feasible) {
-      expect(c.maxLossPctCapital).toBeLessThanOrEqual(3.01);
-      expect(c.popPct).toBeGreaterThanOrEqual(20);
-    }
-  });
 
-  it('global ranking spans indices+stocks, skips stale with reason', () => {
+  it('global ranking spans indices+stocks; stale labelled separately, excluded from winners', () => {
     const stale = mkMarket('FINNIFTY', 26000, 60);
     stale.chains['2026-12-29'].updatedAt = NOW - 120_000;
     const res = rankGlobalTopStrategies({
@@ -159,8 +149,10 @@ describe('Bundle A — target solver + global ranking + watchlist', () => {
     });
     expect(res.top.length).toBeGreaterThan(0);
     expect(res.top.length).toBeLessThanOrEqual(5);
-    expect(res.skipped.some((s) => s.symbol === 'FINNIFTY')).toBe(true);
-    for (const p of res.top) expect(p.maxLossPctCapital).not.toBeNull();
+    expect(res.staleCandidates.some((p) => p.symbol === 'FINNIFTY')).toBe(true);
+    expect(res.top.some((p) => p.symbol === 'FINNIFTY')).toBe(false);
+    expect(res.winners.length).toBeGreaterThan(0);
+    expect(res.winners.every((w) => w.underlying !== 'FINNIFTY')).toBe(true);
   });
 });
 

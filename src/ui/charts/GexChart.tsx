@@ -134,5 +134,17 @@ export function GexChart({
     );
   }, [points, spot, zeroGammaLevel, callWall, putWall ]);
 
-  return <div ref={ref} style={{ width: '100%', height }} />;
+  if (points.length === 0) {
+    return (
+      <div role="img" aria-label={`Gamma exposure by strike at spot ${Math.round(spot)}${zeroGammaLevel ? `, zero gamma ${Math.round(zeroGammaLevel)}` : ''}` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
+        No chart data yet.
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div ref={ref} role="img" aria-label={`Gamma exposure by strike at spot ${Math.round(spot)}${zeroGammaLevel ? `, zero gamma ${Math.round(zeroGammaLevel)}` : ''}`} style={{ width: '100%', height }} />
+      <div className="dim" style={{ fontSize: 9.5 }}>{`Gamma exposure by strike at spot ${Math.round(spot)}${zeroGammaLevel ? `, zero gamma ${Math.round(zeroGammaLevel)}` : ''}`}</div>
+    </div>
+  );
 }

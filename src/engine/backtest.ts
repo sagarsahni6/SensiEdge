@@ -70,6 +70,9 @@ export function parseHistoryCsv(text: string): { rows: HistoryRow[]; errors: str
 export type BacktestFamily = 'iron_condor' | 'short_strangle_wings' | 'long_straddle';
 
 export interface BacktestResult {
+  /** This is a spot/ATM-IV approximation, not a genuine options backtest. */
+  kind: 'SPOT_ATM_IV_APPROXIMATION_NOT_GENUINE_OPTIONS_BACKTEST';
+  sufficient: boolean;
   family: BacktestFamily;
   trades: number;
   wins: number;
@@ -146,6 +149,8 @@ export function backtestHistory(
     periods.set(period, cur);
   }
   return {
+    kind: 'SPOT_ATM_IV_APPROXIMATION_NOT_GENUINE_OPTIONS_BACKTEST',
+    sufficient: pnls.length >= 30,
     family,
     trades: pnls.length,
     wins,
@@ -155,7 +160,10 @@ export function backtestHistory(
     maxDrawdown,
     walkForward: [...periods.entries()].map(([period, v]) => ({ period, ...v })),
     limitations: [
-      'Session-to-session approximation from straddle/spot only — no intraday path, stops, or real fills.',
+      'SPOT/ATM-IV APPROXIMATION — not a genuine options backtest: no historical chain, no intraday path, no real fills.',
+      pnls.length >= 30
+        ? '>=30 sessions.'
+        : `Insufficient sessions (${pnls.length}/30): descriptive only, not evidence of edge.`, 
       'Credit/wing assumptions (55% of straddle, 1.2× wing) are heuristics, not observed chain prices.',
       'Charges + slippage deducted, but gap-through-wing and liquidity risk are understated.',
       'Survivorship/lookahead: results are only as honest as the CSV you imported.',

@@ -50,11 +50,15 @@ export function analyzeMarketBias(
     }
   }
 
-  callWalls.sort((a, b) => b.oi - a.oi);
-  putWalls.sort((a, b) => b.oi - a.oi);
+  // Walls are side-constrained: a call wall below spot (or put wall above
+  // spot) is not resistance/support and must not be reported as one.
+  const sideCallWalls = spot > 0 ? callWalls.filter((w) => w.strike >= spot) : callWalls;
+  const sidePutWalls = spot > 0 ? putWalls.filter((w) => w.strike <= spot) : putWalls;
+  sideCallWalls.sort((a, b) => b.oi - a.oi);
+  sidePutWalls.sort((a, b) => b.oi - a.oi);
 
-  const topCallWalls = callWalls.slice(0, 3);
-  const topPutWalls = putWalls.slice(0, 3);
+  const topCallWalls = sideCallWalls.slice(0, 3);
+  const topPutWalls = sidePutWalls.slice(0, 3);
   const callWallStrike = topCallWalls[0]?.strike ?? null;
   const callWallOi = topCallWalls[0]?.oi ?? 0;
   const putWallStrike = topPutWalls[0]?.strike ?? null;
@@ -170,19 +174,25 @@ export function analyzeMarketBias(
   else if (net <= -2) direction = 'BEARISH';
   else if (volRegime === 'LOW_IV' && Math.abs(spotChg) > 1.2) direction = 'VOLATILE';
 
-  const confidence = Math.min(95, Math.max(40, Math.round(45 + Math.abs(net) * 11)));
+  // Confidence reflects how many independent signals were actually
+  // captured and whether they agree; with no signals it is 0, not a floor.
+  const signalCount = signals.length;
+  const confidence =
+    signalCount === 0
+      ? 0
+      : Math.min(90, Math.round(25 + signalCount * 8 + Math.abs(net) * 8));
 
   let recommendedFamilies: StrategyFamilyId[];
   if (direction === 'BULLISH') {
     recommendedFamilies =
       volRegime === 'LOW_IV'
-        ? ['bull_call_spread', 'call_diagonal', 'call_backspread', 'bull_put_spread']
-        : ['bull_put_spread', 'jade_lizard', 'bull_call_spread', 'put_ratio_spread'];
+        ? ['long_call', 'bull_call_spread', 'call_diagonal', 'call_backspread', 'bull_put_spread']
+        : ['bull_put_spread', 'jade_lizard', 'long_call', 'bull_call_spread', 'put_ratio_spread'];
   } else if (direction === 'BEARISH') {
     recommendedFamilies =
       volRegime === 'LOW_IV'
-        ? ['bear_put_spread', 'put_diagonal', 'put_backspread', 'bear_call_spread']
-        : ['bear_call_spread', 'reverse_jade_lizard', 'bear_put_spread', 'call_ratio_spread'];
+        ? ['long_put', 'bear_put_spread', 'put_diagonal', 'put_backspread', 'bear_call_spread']
+        : ['bear_call_spread', 'reverse_jade_lizard', 'long_put', 'bear_put_spread', 'call_ratio_spread'];
   } else if (direction === 'VOLATILE' || volRegime === 'LOW_IV') {
     recommendedFamilies = ['call_calendar', 'put_calendar', 'double_calendar', 'long_strangle', 'long_call_butterfly', 'iron_condor'];
   } else {
@@ -208,5 +218,14 @@ export function analyzeMarketBias(
     futuresBuildup,
     recommendedFamilies,
     signals,
+    caveats: [
+      'PCR and Max Pain are open-interest calculations, not directional proof.',
+      'Recommended families are regime-fit hints only; no family is blocked by bias.',
+    ],
+    conflictingSignals:
+      bullPts > 0 && bearPts > 0
+        ? [`Bullish signals (${bullPts} pts) and bearish signals (${bearPts} pts) are both present.`]
+        : [],
+    uncertainty: signals.length === 0 ? 'HIGH' : bullPts > 0 && bearPts > 0 ? 'MEDIUM' : 'LOW',
   };
 }

@@ -292,32 +292,7 @@ describe('Sensibull binary WebSocket codec & API parity', () => {
     );
     expect(marginEv?.builderState?.exactMargin).toBe(142500);
 
-    // user_positions_v2 multi-symbol routing
-    const posEv = normalizeTapMessage(
-      'user_positions_v2',
-      'https://oxide.sensibull.com/v1/compute/1/broker_data/user_positions_v2',
-      {
-        payload: {
-          data: [
-            { trading_symbol: 'NIFTY26DEC25300CE', quantity: -65, open_position_avg_price: 148.5 },
-            { trading_symbol: 'BANKNIFTY26DEC52000CE', quantity: 30, average_price: 320.0 },
-          ],
-        },
-      },
-      'positions',
-      'https://web.sensibull.com/positions',
-      'Positions',
-      metaIndex,
-      5000,
-      'NIFTY',
-    );
-    expect(posEv?.positions).toHaveLength(2);
-    hub.ingest(2, posEv!);
-    expect(hub.getSnapshot().underlyings.NIFTY.positions?.[0].entryPrice).toBe(148.5);
-    expect(hub.getSnapshot().underlyings.NIFTY.positions?.[0].action).toBe('SELL');
-    expect(hub.getSnapshot().underlyings.BANKNIFTY.positions?.[0].entryPrice).toBe(320.0);
-    expect(hub.getSnapshot().underlyings.BANKNIFTY.positions?.[0].action).toBe('BUY');
-
+    // Positions are intentionally not collected in decision-support product.
     // quotes_v2 normalization with depth
     const qv2Ev = normalizeTapMessage(
       'quotes_v2',

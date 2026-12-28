@@ -81,5 +81,17 @@ export function IntradayTrendChart({
     );
   }, [rows, metric, title, color ]);
 
-  return <div ref={ref} style={{ width: '100%', height }} />;
+  if (rows.length === 0) {
+    return (
+      <div role="img" aria-label={`${title} intraday trend, ${rows.length} snapshots` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
+        No chart data yet.
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div ref={ref} role="img" aria-label={`${title} intraday trend, ${rows.length} snapshots`} style={{ width: '100%', height }} />
+      <div className="dim" style={{ fontSize: 9.5 }}>{`${title} intraday trend, ${rows.length} snapshots`}</div>
+    </div>
+  );
 }

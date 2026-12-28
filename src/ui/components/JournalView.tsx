@@ -11,14 +11,14 @@ function BucketTable({ title, rows }: { title: string; rows: ReturnType<typeof c
       <table className="mono" style={{ width: '100%', fontSize: 10, borderCollapse: 'collapse' }}>
         <thead>
           <tr className="dim">
-            <th style={{ textAlign: 'left' }}>Bucket</th><th>n</th><th>Win%</th><th>Expectancy</th><th>Total</th><th>Avg POP</th><th>Calib err</th>
+            <th style={{ textAlign: 'left' }}>Bucket</th><th>n (sample)</th><th>Win%</th><th>Expectancy</th><th>Total</th><th>Avg POP</th><th>Calibration error</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((b) => (
             <tr key={b.label}>
               <td>{b.label}</td>
-              <td style={{ textAlign: 'center' }}>{b.n}</td>
+              <td style={{ textAlign: 'center' }}>{b.n}{b.n < 30 ? ' (insufficient)' : ''}</td>
               <td style={{ textAlign: 'center' }}>{b.winRatePct ?? '—'}</td>
               <td style={{ textAlign: 'center' }} className={(b.expectancyInr ?? 0) >= 0 ? 'pos' : 'neg'}>
                 {b.expectancyInr === null ? '—' : fmtInr(b.expectancyInr)}
@@ -46,6 +46,16 @@ export function JournalView() {
   useEffect(load, [load]);
 
   const stats = useMemo(() => computeJournalStats(entries), [entries]);
+  const brier = useMemo(() => {
+    const closed = entries.filter((e) => e.outcome !== 'OPEN' && e.realisedPnl !== undefined);
+    if (closed.length === 0) return null;
+    const mean = closed.reduce((acc, e) => {
+      const p = Math.max(0, Math.min(1, e.popPct / 100));
+      const outcome = (e.realisedPnl as number) > 0 ? 1 : 0;
+      return acc + (p - outcome) ** 2;
+    }, 0) / closed.length;
+    return { value: Math.round(mean * 1000) / 1000, n: closed.length };
+  }, [entries]);
   const open = entries.filter((e) => e.outcome === 'OPEN').slice(-20).reverse();
 
   const close = (e: JournalEntry, outcome: Exclude<JournalOutcome, 'OPEN'>) => {
@@ -68,13 +78,16 @@ export function JournalView() {
       </div>
       <div className="dim" style={{ fontSize: 10.5 }}>
         Auto recommendations are logged (deduped daily). Close them with realised P&L after charges.
-        Families are demoted in ranking only after ≥30 closed trades with negative expectancy — never on tiny samples.
-        POP is risk-neutral; calibration error = realised win% − predicted POP.
+        Calibration is only meaningful with sufficient samples: buckets with n&lt;30 are labelled
+        insufficient-data and must not drive ranking changes. POP is a risk-neutral model estimate;
+        calibration error = realised win% − predicted POP (pts). Brier score is shown when closed
+        entries exist (lower is better; 0.25 = coin-flip at POP 50%).
       </div>
       <div className="grid-3 mono" style={{ fontSize: 10, marginTop: 8 }}>
         <div><div className="dim">Closed / Open</div><strong>{stats.closedCount} / {stats.openCount}</strong></div>
         <div><div className="dim">Expectancy / trade</div><strong>{stats.overall.expectancyInr === null ? '— (no closed yet)' : fmtInr(stats.overall.expectancyInr)}</strong></div>
         <div><div className="dim">Win% vs avg POP</div><strong>{stats.overall.winRatePct ?? '—'} vs {stats.overall.avgPopPct ?? '—'}</strong></div>
+        <div><div className="dim">Brier score (POP calibration)</div><strong>{brier ? `${brier.value} (n=${brier.n}${brier.n < 30 ? ', insufficient-data' : ''})` : '— (no closed yet)'}</strong></div>
       </div>
       <BucketTable title="By family" rows={stats.byFamily} />
       <BucketTable title="By regime" rows={stats.byRegime} />
@@ -90,6 +103,7 @@ export function JournalView() {
               </span>
               <input
                 type="number" placeholder="P&L ₹" style={{ width: 90 }}
+                aria-label={`Realised P&L in rupees for ${e.symbol} ${e.name}`}
                 value={e.id ? pnlInputs[e.id] ?? '' : ''}
                 onChange={(ev) => e.id && setPnlInputs((p) => ({ ...p, [e.id as number]: ev.target.value }))}
               />

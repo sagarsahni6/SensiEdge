@@ -15,7 +15,10 @@ export const OVERLAY_ACTIONS = [
   'open-suite',
   'open-missing',
   'open-builder',
-  'toggle-alerts-pause',
+  'start-scan',
+  'pause-scan',
+  'resume-scan',
+  'stop-scan',
   'settings',
 ] as const;
 export type OverlayAction = (typeof OVERLAY_ACTIONS)[number];
@@ -35,7 +38,8 @@ const SENSIBULL_HOSTS = new Set([
 export function isSensibullSenderUrl(url: string | undefined | null): boolean {
   if (!url) return false;
   try {
-    return SENSIBULL_HOSTS.has(new URL(url).hostname);
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' && SENSIBULL_HOSTS.has(parsed.hostname);
   } catch {
     return false;
   }
@@ -44,6 +48,8 @@ export function isSensibullSenderUrl(url: string | undefined | null): boolean {
 export interface DockState {
   updatedAt: number;
   verdict: 'HIGH_CONVICTION' | 'MODERATE' | 'NO_TRADE' | null;
+  scannerState?: string;
+  topOpportunityLabel?: string | null;
   topPickLabel: string | null;
   selected: {
     name: string;
@@ -61,8 +67,8 @@ export interface DockState {
   } | null;
   gatesPass: boolean;
   gateReason: string;
-  alertsPaused: boolean;
-  killSwitchBlocked: boolean;
+  dataUpdatedAt?: number;
+  dataAgeSec?: number | null;
 }
 
 export function builderGate(
@@ -74,9 +80,7 @@ export function builderGate(
     return { enabled: false, reason: 'Strategy state stale (>60s) — reopen SensiEdge to refresh gates.' };
   if (!dock.selected || dock.selected.legs.length === 0)
     return { enabled: false, reason: 'No strategy selected in SensiEdge.' };
-  if (dock.killSwitchBlocked) return { enabled: false, reason: 'Daily kill switch blocked — NO-TRADE.' };
-  if (dock.verdict === 'NO_TRADE') return { enabled: false, reason: 'NO-TRADE verdict — Builder disabled.' };
-  if (!dock.gatesPass) return { enabled: false, reason: dock.gateReason || 'Freshness/cap gates not passing.' };
+  if (!dock.gatesPass) return { enabled: false, reason: dock.gateReason || 'Freshness check not passing. Refresh data before manual Builder hand-off.' };
   return { enabled: true, reason: `Open ${dock.selected.name} in Sensibull Builder (no order placed).` };
 }
 
@@ -106,9 +110,9 @@ export function overlayStatusLabel(args: {
   const maxAge = args.maxAgeSec ?? 30;
   if (args.chainAgeSec === null) return 'UNAVAILABLE — no chain captured yet';
   const live = args.chainAgeSec <= maxAge;
-  const base = live ? `LIVE ${Math.round(args.chainAgeSec)}s` : `STALE ${Math.round(args.chainAgeSec)}s — NO-TRADE`;
+  const base = live ? `LIVE ${Math.round(args.chainAgeSec)}s` : `STALE ${Math.round(args.chainAgeSec)}s — refresh before acting`;
   if (!live) return base;
-  if (args.verdict === 'NO_TRADE') return `${base} • NO-TRADE`;
+  if (args.verdict === 'NO_TRADE') return `${base} • no ranked opportunity`;
   if (args.topPickLabel) return `${base} • Top: ${args.topPickLabel}`;
   return `${base} • open Auto for Top pick`;
 }
