@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ExternalLink, RefreshCw, Wrench, Zap } from 'lucide-react';
 import { getActiveMarket, useAppStore } from '../../store/useAppStore';
 import { predictGammaBlast, type BlastSignalLogRow } from '../../engine/gamma-blast';
@@ -25,27 +25,37 @@ export function GammaBlastView() {
 
   const market = getActiveMarket(hub);
   const symbol = market?.underlying;
+  const symbolRef = useRef<string | undefined>(symbol);
+  symbolRef.current = symbol;
 
-  const refreshData = () => {
+  const refreshData = useCallback(() => {
     if (!symbol) return;
-    chrome.runtime.sendMessage({ type: 'GET_SNAPSHOTS', underlying: symbol, limit: 120 }, (r1) => {
-      if (r1?.ok && Array.isArray(r1.snapshots)) setSnapshots(r1.snapshots);
-    });
-    chrome.runtime.sendMessage({ type: 'GET_BLAST_SIGNALS', underlying: symbol, limit: 25 }, (r2) => {
-      if (r2?.ok) {
-        setLogRows(r2.blastRows ?? []);
-        setHitStats({
-          evaluated: r2.evaluatedCount ?? 0,
-          hits: r2.hits ?? 0,
-          rate: r2.hitRatePct ?? null,
-        });
-      }
-    });
-  };
+    const reqSym = symbol;
+    try {
+      chrome.runtime.sendMessage({ type: 'GET_SNAPSHOTS', underlying: reqSym, limit: 120 }, (r1) => {
+        if (chrome.runtime.lastError || symbolRef.current !== reqSym) return;
+        if (r1?.ok && Array.isArray(r1.snapshots)) setSnapshots(r1.snapshots);
+      });
+      chrome.runtime.sendMessage({ type: 'GET_BLAST_SIGNALS', underlying: reqSym, limit: 25 }, (r2) => {
+        if (chrome.runtime.lastError || symbolRef.current !== reqSym) return;
+        if (r2?.ok) {
+          setLogRows(r2.blastRows ?? []);
+          setHitStats({
+            evaluated: r2.evaluatedCount ?? 0,
+            hits: r2.hits ?? 0,
+            rate: r2.hitRatePct ?? null,
+          });
+        }
+      });
+    } catch { /* outside extension */ }
+  }, [symbol]);
 
   useEffect(() => {
+    setSnapshots([]);
+    setLogRows([]);
+    setHitStats({ evaluated: 0, hits: 0, rate: null });
     refreshData();
-  }, [symbol]);
+  }, [symbol, refreshData]);
 
   const report = useMemo(() => {
     if (!market) return null;
@@ -99,8 +109,26 @@ export function GammaBlastView() {
       settings.charges,
       settings.margin,
     );
-    const res = await openInSensibullBuilder(play.name, report.underlying, play.legs, analytics, play.rationale);
-    setToast(res.message);
+    const opts = {
+      dataUpdatedAt: market.chains[report.expiry]?.updatedAt ?? market.lastUpdatedAt,
+      freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec,
+    };
+    const first = await openInSensibullBuilder(play.name, report.underlying, play.legs, analytics, play.rationale, opts);
+    if (first.needsStaleAck) {
+      if (window.confirm(`${first.warning}\n\nOpen Sensibull Builder anyway (manual hand-off, no order placed)?`)) {
+        const second = await openInSensibullBuilder(
+          play.name,
+          report.underlying,
+          play.legs,
+          analytics,
+          play.rationale,
+          { ...opts, acknowledgeStale: true },
+        );
+        setToast(second.message);
+      }
+      return;
+    }
+    setToast(first.message);
   };
 
   return (

@@ -38,7 +38,8 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
       );
     }
     const isDom = src.lastSource === 'DOM';
-    const stale = Date.now() - src.lastUpdatedAt > 30_000;
+    const maxAgeMs = settings.profit.freshnessMaxAgeSec > 0 ? settings.profit.freshnessMaxAgeSec * 1000 : 30_000;
+    const stale = nowMs - src.lastUpdatedAt > maxAgeMs;
     return (
       <span
         key={label}
@@ -225,6 +226,11 @@ export function MarketBar({ isDashboard }: MarketBarProps) {
           </button>
         </div>
       )}
+      {hub?.lastIngestError ? (
+        <div className="neg" style={{ fontSize: 10, marginTop: 4 }} role="alert">
+          Last ingest error ({hub.invalidIngestCount ?? 0}): {hub.lastIngestError}
+        </div>
+      ) : null}
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
         <span
           className="dim"

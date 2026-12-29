@@ -49,7 +49,22 @@ export function BacktestView() {
         resultKey="backtest-analyst"
         disabledReason={result || chainResult ? null : 'Run a backtest first (approximation or historical chain).'}
         snapshot={() => {
-          const source = (chainResult ?? result) as unknown as Record<string, unknown> | null;
+          if (chainResult) {
+            return backtestSnapshot(
+              {
+                summary: chainResult.summary,
+                bySegment: chainResult.bySegment,
+                popBuckets: chainResult.popBuckets,
+                byFamily: chainResult.byFamily.slice(0, 12),
+                bySymbol: chainResult.bySymbol.slice(0, 12),
+                byRegime: chainResult.byRegime.slice(0, 12),
+                skippedCount: chainResult.skipped.length,
+                limitations: chainResult.limitations.slice(0, 10),
+              },
+              'historical-chain walk-forward',
+            );
+          }
+          const source = result as unknown as Record<string, unknown> | null;
           const summary: Record<string, unknown> = {};
           for (const [key, value] of Object.entries(source ?? {})) {
             if (typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean' || value === null) {
@@ -58,10 +73,7 @@ export function BacktestView() {
               summary[key] = value.slice(0, 10);
             }
           }
-          return backtestSnapshot(
-            summary,
-            chainResult ? 'historical-chain walk-forward' : 'spot ATM-IV approximation',
-          );
+          return backtestSnapshot(summary, 'spot ATM-IV approximation');
         }}
       />
       <div className="card">
@@ -90,8 +102,14 @@ export function BacktestView() {
               accept=".csv,text/csv"
               style={{ display: 'none' }}
               onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void f.text().then(setCsv);
+                const input = e.target;
+                const f = input.files?.[0];
+                if (f) {
+                  void f.text()
+                    .then(setCsv)
+                    .catch((err) => setChainNote(`Could not read CSV file: ${String(err)}`))
+                    .finally(() => { input.value = ''; });
+                }
               }}
             />
           </label>
@@ -163,7 +181,7 @@ export function BacktestView() {
           className="input mono"
           rows={5}
           style={{ width: '100%', fontSize: 10 }}
-          placeholder="date,symbol,expiry,strike,option_type,bid,ask,ltp,iv,oi,volume"
+          placeholder="date,symbol,expiry,strike,option_type,lot_size,ltp,bid,ask,iv_pct,oi,volume,spot,forward"
           value={chainCsv}
           onChange={(e) => setChainCsv(e.target.value)}
         />
@@ -176,8 +194,14 @@ export function BacktestView() {
               accept=".csv,text/csv"
               style={{ display: 'none' }}
               onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void f.text().then(setChainCsv);
+                const input = e.target;
+                const f = input.files?.[0];
+                if (f) {
+                  void f.text()
+                    .then(setChainCsv)
+                    .catch((err) => setChainNote(`Could not read chain CSV file: ${String(err)}`))
+                    .finally(() => { input.value = ''; });
+                }
               }}
             />
           </label>

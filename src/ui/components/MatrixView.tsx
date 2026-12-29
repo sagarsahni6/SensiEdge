@@ -26,9 +26,17 @@ export function MatrixView() {
   const chain = primaryExp ? market.chains[primaryExp] : undefined;
   const spotRef = market.spotPrice?.value ?? chain?.futurePrice ?? 0;
 
+  const sameSym = (legs: typeof builderLegs) =>
+    legs.length > 0 && legs.every((l) => l.underlying.toUpperCase() === market.underlying.toUpperCase());
+  const selectedStrat = strategies.find((s) => s.id === selectedStrategyId);
   const activeLegs =
-    strategies.find((s) => s.id === selectedStrategyId)?.legs ??
-    (builderLegs.length > 0 ? builderLegs : strategies[0]?.legs ?? []);
+    selectedStrat && sameSym(selectedStrat.legs)
+      ? selectedStrat.legs
+      : sameSym(builderLegs)
+        ? builderLegs
+        : strategies[0] && sameSym(strategies[0].legs)
+          ? strategies[0].legs
+          : [];
 
   const targetDateIso = filters.targetDateIso ?? primaryExp ?? new Date().toISOString().slice(0, 10);
   const matrix =

@@ -34,8 +34,30 @@ export function AiSettingsCard() {
   const setToast = useAppStore((s) => s.setToast);
   const ai = settings.ai;
   const [keyDraft, setKeyDraft] = useState('');
+  const [customModelDraft, setCustomModelDraft] = useState(ai.customModel);
+  const [customModelError, setCustomModelError] = useState('');
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
+
+  useEffect(() => {
+    setCustomModelDraft(ai.customModel);
+    setCustomModelError('');
+  }, [ai.customModel]);
+
+  const commitCustomModel = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) {
+      setCustomModelError('');
+      patch({ customModel: '' });
+      return;
+    }
+    if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(clean)) {
+      setCustomModelError('Use vendor/model-name format (letters, numbers, ., _, -).');
+      return;
+    }
+    setCustomModelError('');
+    patch({ customModel: clean });
+  };
 
   const patch = (next: Partial<AiSettings>) =>
     updateSettings({ ai: { ...ai, ...next, features: { ...ai.features, ...(next.features ?? {}) } } });
@@ -199,11 +221,23 @@ export function AiSettingsCard() {
           <input
             id="ai-custom-model"
             placeholder="vendor/model-name"
-            value={ai.customModel}
+            value={customModelDraft}
+            aria-invalid={Boolean(customModelError)}
             title="Optional override — when set, this model ID is used instead of the presets"
-            onChange={(e) => patch({ customModel: e.target.value.trim() })}
+            onChange={(e) => {
+              setCustomModelDraft(e.target.value);
+              if (customModelError) setCustomModelError('');
+            }}
+            onBlur={(e) => commitCustomModel(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitCustomModel((e.target as HTMLInputElement).value);
+            }}
           />
-          <span className="field-help">Optional override for the presets above.</span>
+          <span className="field-help">
+            {customModelError
+              ? <span className="neg" role="alert">{customModelError}</span>
+              : 'Optional override for the presets above (press Enter or leave field to apply).'}
+          </span>
         </div>
         <div className="field">
           <label htmlFor="ai-fallback-model">Fallback model</label>

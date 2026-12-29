@@ -224,7 +224,7 @@ export function deriveFactors(s: EnrichedStrategy): ScoreFactors {
   const num = (v: unknown): number | null =>
     typeof v === 'number' && Number.isFinite(v) ? clamp100(v) : null;
 
-  const pop = num(sc.pop) ?? clamp100(a.popPct);
+  const pop = num(sc.pop) ?? num(a.popPct);
 
   let rewardRisk = num(sc.rewardRisk);
   if (rewardRisk === null && a.riskReward !== null && Number.isFinite(a.riskReward) && a.riskReward > 0) {
@@ -400,7 +400,7 @@ export function assignWinnerCategories(rows: OpportunityRow[]): OpportunityRow[]
   }
   return rows.map((r) => ({
     ...r,
-    winnerCategories: r.stale ? [] : [...new Set([...(map.get(r.id) ?? []), ...r.winnerCategories])],
+    winnerCategories: r.stale ? [] : (map.get(r.id) ?? []),
   }));
 }
 
@@ -663,8 +663,10 @@ export function timestampWithAge(ts: number | null | undefined, nowMs = Date.now
 }
 
 function csvEscape(v: string | number | null | undefined): string {
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
   let s = v === null || v === undefined ? '' : String(v);
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  const isPlainNumber = /^-?\d+(?:\.\d+)?$/.test(s);
+  if (!isPlainNumber && /^[ \t\r]*[=+\-@\t\r]/.test(s)) s = `'${s}`;
   if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }

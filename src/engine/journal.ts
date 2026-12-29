@@ -145,7 +145,7 @@ function groupBy(rows: JournalEntry[], keyFn: (r: JournalEntry) => string): Expe
 }
 
 export function computeJournalStats(entries: JournalEntry[]): JournalStats {
-  const closed = entries.filter((r) => r.outcome !== 'OPEN');
+  const closed = entries.filter((r) => r.outcome !== 'OPEN' && r.realisedPnl !== undefined);
   return {
     overall: bucket('All', entries),
     byFamily: groupBy(entries, (r) => r.family),
@@ -157,7 +157,7 @@ export function computeJournalStats(entries: JournalEntry[]): JournalStats {
     byPopBucket: groupBy(entries, (r) =>
       r.popPct < 35 ? 'POP <35%' : r.popPct < 55 ? 'POP 35-54%' : r.popPct < 75 ? 'POP 55-74%' : 'POP 75%+',
     ),
-    openCount: entries.length - closed.length,
+    openCount: entries.filter((r) => r.outcome === 'OPEN').length,
     closedCount: closed.length,
   };
 }

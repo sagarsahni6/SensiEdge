@@ -82,24 +82,32 @@ export async function runAi(args: {
       resolve({ requestId, error: String(err) });
       return;
     }
-    const finish = (value: { result?: AiResult; error?: string }) => {
+    let settled = false;
+    const finish = (value: { result?: AiResult; error?: string; status?: AiStatus }) => {
+      if (settled) return;
+      settled = true;
       try { port.disconnect(); } catch { /* ignore */ }
       resolve({ requestId, ...value });
     };
     port.onMessage.addListener((msg: AiPortEvent) => {
       if (!msg || msg.requestId !== requestId) return;
       if (msg.type === 'AI_TOKEN') args.onToken?.(msg.text);
-      else if (msg.type === 'AI_DONE') finish({ result: msg.result });
-      else if (msg.type === 'AI_ERROR') finish({ error: msg.error });
+      else if (msg.type === 'AI_DONE') finish({ result: msg.result, status: msg.status });
+      else if (msg.type === 'AI_ERROR') finish({ error: msg.error, status: msg.status });
     });
     port.onDisconnect.addListener(() => {
-      void chrome.runtime.lastError;
+      const msg = chrome.runtime.lastError?.message;
+      finish({ error: msg || 'AI stream disconnected.' });
     });
-    port.postMessage({
-      type: 'AI_RUN_STREAM',
-      requestId,
-      settings: args.settings,
-      snapshot: args.snapshot,
-    });
+    try {
+      port.postMessage({
+        type: 'AI_RUN_STREAM',
+        requestId,
+        settings: args.settings,
+        snapshot: args.snapshot,
+      });
+    } catch (err) {
+      finish({ error: String(err instanceof Error ? err.message : err) });
+    }
   });
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
+import { echarts } from './echarts-setup';
 import type { GexStrikePoint } from '../../engine/gamma-blast';
 
 interface GexChartProps {
@@ -38,6 +38,7 @@ export function GexChart({
   useEffect(() => {
     const chart = instRef.current;
     if (!chart || points.length === 0) return;
+    chart.resize();
 
     const textColor = '#475569';
     const gridColor = '#e2e8f0';
@@ -92,6 +93,7 @@ export function GexChart({
         legend: { top: 2, textStyle: { color: textColor, fontSize: 10 }, itemWidth: 10, itemHeight: 6 },
         tooltip: {
           trigger: 'axis',
+          renderMode: 'richText',
           backgroundColor: '#fff',
           borderColor: '#cbd5e1',
           textStyle: { color: '#0f172a', fontSize: 11 },
@@ -134,17 +136,22 @@ export function GexChart({
     );
   }, [points, spot, zeroGammaLevel, callWall, putWall ]);
 
-  if (points.length === 0) {
-    return (
-      <div role="img" aria-label={`Gamma exposure by strike at spot ${Math.round(spot)}${zeroGammaLevel ? `, zero gamma ${Math.round(zeroGammaLevel)}` : ''}` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
-        No chart data yet.
-      </div>
-    );
-  }
+  const hasData = points.length > 0;
+  const ariaLabel = `Gamma exposure by strike at spot ${Math.round(spot)}${zeroGammaLevel ? `, zero gamma ${Math.round(zeroGammaLevel)}` : ''}`;
   return (
     <div>
-      <div ref={ref} role="img" aria-label={`Gamma exposure by strike at spot ${Math.round(spot)}${zeroGammaLevel ? `, zero gamma ${Math.round(zeroGammaLevel)}` : ''}`} style={{ width: '100%', height }} />
-      <div className="dim" style={{ fontSize: 9.5 }}>{`Gamma exposure by strike at spot ${Math.round(spot)}${zeroGammaLevel ? `, zero gamma ${Math.round(zeroGammaLevel)}` : ''}`}</div>
+      {!hasData && (
+        <div role="img" aria-label={`${ariaLabel} — no data yet`} className="empty-state" style={{ height, fontSize: 11 }}>
+          No chart data yet.
+        </div>
+      )}
+      <div
+        ref={ref}
+        role="img"
+        aria-label={ariaLabel}
+        style={{ width: '100%', height, display: hasData ? 'block' : 'none' }}
+      />
+      {hasData && <div className="dim" style={{ fontSize: 9.5 }}>{ariaLabel}</div>}
     </div>
   );
 }

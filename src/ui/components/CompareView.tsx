@@ -114,7 +114,11 @@ export function CompareView() {
   const setActiveTab = useAppStore((s) => s.setActiveTab);
 
   const market = getActiveMarket(hub);
-  const pinned = strategies.filter((s) => pinnedIds.includes(s.id));
+  const pinned = strategies.filter(
+    (s) =>
+      pinnedIds.includes(s.id) &&
+      (!market || s.legs.every((l) => l.underlying.toUpperCase() === market.underlying.toUpperCase())),
+  );
 
   if (pinned.length === 0) {
     return (

@@ -24,28 +24,31 @@ export interface MispricingRow {
   notes: string[];
 }
 
-/** Annualised realised vol from snapshot spot series (log returns). */
+/** Annualised realised vol from snapshot spot series (dt-standardized log returns). */
 export function realisedVolPct(rows: IntradaySnapshotRow[]): number | null {
-  const spots = rows.filter((r) => r.spot > 0).sort((a, b) => a.ts - b.ts);
+  const spots = rows.filter((r) => r.spot > 0 && Number.isFinite(r.ts)).sort((a, b) => a.ts - b.ts);
   if (spots.length < 8) return null;
-  const rets: number[] = [];
-  let totalMs = 0;
+  const yearMs = 365 * 24 * 3600_000;
+  const normRets: number[] = [];
   for (let i = 1; i < spots.length; i++) {
     const dt = spots[i].ts - spots[i - 1].ts;
-    if (dt <= 0 || dt > 24 * 3600_000) continue;
-    rets.push(Math.log(spots[i].spot / spots[i - 1].spot));
-    totalMs += dt;
+    // Skip duplicate timestamps, overnight gaps (> 30m), or non-positive steps.
+    if (dt <= 0 || dt > 30 * 60_000) continue;
+    const dtYears = dt / yearMs;
+    normRets.push(Math.log(spots[i].spot / spots[i - 1].spot) / Math.sqrt(dtYears));
   }
-  if (rets.length < 7 || totalMs <= 0) return null;
-  const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
-  const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / (rets.length - 1);
-  const avgDtYears = totalMs / rets.length / (365 * 24 * 3600_000);
-  if (avgDtYears <= 0) return null;
-  return Math.round(Math.sqrt(variance / avgDtYears) * 1000) / 10;
+  if (normRets.length < 7) return null;
+  const mean = normRets.reduce((a, b) => a + b, 0) / normRets.length;
+  const variance = normRets.reduce((a, b) => a + (b - mean) ** 2, 0) / (normRets.length - 1);
+  if (!Number.isFinite(variance) || variance < 0) return null;
+  return Math.round(Math.sqrt(variance) * 1000) / 10;
 }
 
 function chainOf(m: UnderlyingMarketState) {
-  const exp = m.selectedExpiry ?? Object.keys(m.chains).sort()[0];
+  const exp =
+    m.selectedExpiry && m.chains[m.selectedExpiry]
+      ? m.selectedExpiry
+      : Object.keys(m.chains).sort()[0];
   return exp ? m.chains[exp] : undefined;
 }
 
@@ -195,23 +198,36 @@ export interface RelativeValueRow {
   hedgeNote: string;
 }
 
-/** Beta from aligned snapshot spot returns; null if insufficient overlap. */
+/** Beta from aligned 5-minute bucketed snapshot spot returns; null if insufficient overlap. */
 export function estimateBeta(
   stockRows: IntradaySnapshotRow[],
   indexRows: IntradaySnapshotRow[],
 ): number | null {
-  const byTs = new Map(indexRows.filter((r) => r.spot > 0).map((r) => [Math.round(r.ts / 300_000), r.spot]));
+  const bucketMs = 300_000;
+  const bucketLast = (rows: IntradaySnapshotRow[]): Map<number, number> => {
+    const sorted = rows.filter((r) => r.spot > 0 && Number.isFinite(r.ts)).sort((a, b) => a.ts - b.ts);
+    const map = new Map<number, number>();
+    for (const r of sorted) map.set(Math.floor(r.ts / bucketMs), r.spot);
+    return map;
+  };
+  const stockBuckets = bucketLast(stockRows);
+  const indexBuckets = bucketLast(indexRows);
+  const common = [...stockBuckets.keys()]
+    .filter((k) => indexBuckets.has(k))
+    .sort((a, b) => a - b);
   const pairs: Array<[number, number]> = [];
-  let prevS: number | null = null;
-  let prevI: number | null = null;
-  for (const r of stockRows.filter((x) => x.spot > 0).sort((a, b) => a.ts - b.ts)) {
-    const idx = byTs.get(Math.round(r.ts / 300_000));
-    if (idx === undefined) continue;
-    if (prevS !== null && prevI !== null && prevS > 0 && prevI > 0) {
-      pairs.push([Math.log(r.spot / prevS), Math.log(idx / prevI)]);
+  for (let i = 1; i < common.length; i++) {
+    const prevB = common[i - 1];
+    const currB = common[i];
+    // Skip multi-bucket gaps so return variance stays comparable across steps.
+    if (currB - prevB !== 1) continue;
+    const s0 = stockBuckets.get(prevB)!;
+    const s1 = stockBuckets.get(currB)!;
+    const i0 = indexBuckets.get(prevB)!;
+    const i1 = indexBuckets.get(currB)!;
+    if (s0 > 0 && s1 > 0 && i0 > 0 && i1 > 0) {
+      pairs.push([Math.log(s1 / s0), Math.log(i1 / i0)]);
     }
-    prevS = r.spot;
-    prevI = idx;
   }
   if (pairs.length < 12) return null;
   const meanI = pairs.reduce((a, p) => a + p[1], 0) / pairs.length;

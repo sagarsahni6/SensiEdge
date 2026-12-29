@@ -2,7 +2,12 @@ import type { JournalEntry } from '../engine/journal';
 import { calibrationReport, computeJournalStats } from '../engine/journal';
 import type { UnderlyingMarketState } from '../types/market';
 import type { OpportunityRow, SavedOpportunity } from '../ui/utils/opportunities';
-import type { AiFeature, AiSnapshot } from './types';
+import { redactSecrets, type AiFeature, type AiSnapshot } from './types';
+
+function safeIso(ts: number | null | undefined): string | null {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || Math.abs(ts) > 8.64e15) return null;
+  return new Date(ts).toISOString();
+}
 
 const round = (v: number | null | undefined, digits = 2): number | null =>
   typeof v === 'number' && Number.isFinite(v) ? Number(v.toFixed(digits)) : null;
@@ -166,8 +171,11 @@ export function savedCompareSnapshot(saved: SavedOpportunity[]): AiSnapshot {
       rationale: s.rationale,
     })),
   }, {
-    dataUpdatedAt: selected[0]?.dataUpdatedAt ?? null,
-    stale: selected.some((s) => (s.sourceAgeSec ?? 0) > 30),
+    dataUpdatedAt: selected.reduce<number | null>(
+      (min, s) => (s.dataUpdatedAt === null ? min : min === null ? s.dataUpdatedAt : Math.min(min, s.dataUpdatedAt)),
+      null,
+    ),
+    stale: selected.some((s) => s.dataUpdatedAt === null || Date.now() - s.dataUpdatedAt > 30_000),
   });
 }
 
@@ -204,7 +212,7 @@ export function marketSummary(market: UnderlyingMarketState | null): Record<stri
     put_oi_change: m.putOiChange?.value ?? null,
     atm_straddle: round(m.atmStraddleLtp?.value),
     top_oi_strikes: walls,
-    last_updated_at: new Date(market.lastUpdatedAt).toISOString(),
+    last_updated_at: safeIso(market.lastUpdatedAt),
   };
 }
 
@@ -298,10 +306,11 @@ export function payloadPreview(snapshot: AiSnapshot): string {
       feature: snapshot.feature,
       title: snapshot.title,
       stale: snapshot.stale,
-      data_updated_at: snapshot.dataUpdatedAt ? new Date(snapshot.dataUpdatedAt).toISOString() : null,
+      data_updated_at: safeIso(snapshot.dataUpdatedAt),
       data: snapshot.data,
       numeric_facts: snapshot.numericFacts,
-      question: snapshot.question ?? null,
+      question: snapshot.question ? redactSecrets(snapshot.question) : null,
+      untrusted_text: snapshot.untrustedText ? redactSecrets(snapshot.untrustedText).slice(0, 2000) : null,
       untrusted_text_length: snapshot.untrustedText?.length ?? 0,
       excluded: ['cookies', 'session tokens', 'device ID', 'account identity', 'positions', 'full raw option chains'],
     },

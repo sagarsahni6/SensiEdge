@@ -6,8 +6,11 @@ import type {
   PricingConfig,
   StrategyFamilyId,
 } from '../types/strategy';
+import { parseCsvLine } from './backtest';
 import { calculateStrategyCharges } from './charges';
 import { generateRankedStrategies, DEFAULT_GENERATOR_FILTERS } from './generator';
+import { isValidCalendarExpiry } from './security-validation';
+import { sanitizeSymbol } from './auto-open';
 
 /**
  * Historical option-chain import and walk-forward evaluation.
@@ -56,7 +59,7 @@ export function parseHistoricalChainCsv(text: string): {
   const rows: HistoricalChainRow[] = [];
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length < 2) return { rows, errors: ['CSV needs a header plus at least one data row.'] };
-  const header = lines[0].toLowerCase().split(',').map((h) => h.trim());
+  const header = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
   for (const col of REQUIRED) {
     if (!header.includes(col)) errors.push(`Missing column: ${col}`);
   }
@@ -69,7 +72,7 @@ export function parseHistoricalChainCsv(text: string): {
   };
   const seen = new Set<string>();
   lines.slice(1).forEach((line, i) => {
-    const parts = line.split(',').map((p) => p.trim());
+    const parts = parseCsvLine(line);
     const rowNo = i + 2;
     if (parts.length !== header.length) {
       errors.push(`Row ${rowNo}: expected ${header.length} fields, got ${parts.length}.`);
@@ -77,14 +80,24 @@ export function parseHistoricalChainCsv(text: string): {
     }
     const date = parts[idx.date];
     const expiry = parts[idx.expiry];
-    const symbol = parts[idx.symbol].toUpperCase();
+    const symbol = sanitizeSymbol(parts[idx.symbol]);
     const optionType = parts[idx.option_type].toUpperCase();
     const strike = num(parts[idx.strike]);
     const lotSize = num(parts[idx.lot_size]);
     const ltp = num(parts[idx.ltp]);
     const spot = num(parts[idx.spot]);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{4}-\d{2}-\d{2}$/.test(expiry)) {
-      errors.push(`Row ${rowNo}: bad date/expiry (want YYYY-MM-DD).`);
+    const bid = num(parts[idx.bid]);
+    const ask = num(parts[idx.ask]);
+    const ivPct = num(parts[idx.iv_pct]);
+    const oi = num(parts[idx.oi]) ?? 0;
+    const volume = num(parts[idx.volume]) ?? 0;
+    const forward = num(parts[idx.forward]);
+    if (!isValidCalendarExpiry(date) || !isValidCalendarExpiry(expiry)) {
+      errors.push(`Row ${rowNo}: bad date/expiry (want valid YYYY-MM-DD).`);
+      return;
+    }
+    if (!symbol || symbol.includes('|')) {
+      errors.push(`Row ${rowNo}: bad symbol "${parts[idx.symbol]}".`);
       return;
     }
     if (optionType !== 'CE' && optionType !== 'PE') {
@@ -92,7 +105,18 @@ export function parseHistoricalChainCsv(text: string): {
       return;
     }
     if (!strike || strike <= 0 || !lotSize || lotSize <= 0 || ltp === null || ltp < 0 || !spot || spot <= 0) {
-      errors.push(`Row ${rowNo}: strike/lot_size/ltp/spot must be positive numbers.`);
+      errors.push(`Row ${rowNo}: strike/lot_size/ltp/spot must be valid positive numbers (ltp >= 0).`);
+      return;
+    }
+    if (
+      (bid !== null && bid < 0) ||
+      (ask !== null && ask < 0) ||
+      (ivPct !== null && (ivPct <= 0 || ivPct >= 300)) ||
+      (forward !== null && forward <= 0) ||
+      oi < 0 ||
+      volume < 0
+    ) {
+      errors.push(`Row ${rowNo}: optional bid/ask/oi/volume must be non-negative and iv_pct/forward positive.`);
       return;
     }
     const key = `${date}|${symbol}|${expiry}|${strike}|${optionType}`;
@@ -109,13 +133,13 @@ export function parseHistoricalChainCsv(text: string): {
       optionType,
       lotSize,
       ltp,
-      bid: num(parts[idx.bid]),
-      ask: num(parts[idx.ask]),
-      ivPct: num(parts[idx.iv_pct]),
-      oi: num(parts[idx.oi]) ?? 0,
-      volume: num(parts[idx.volume]) ?? 0,
+      bid,
+      ask,
+      ivPct,
+      oi,
+      volume,
       spot,
-      forward: num(parts[idx.forward]),
+      forward,
       regime: idx.regime !== undefined ? parts[idx.regime] || undefined : undefined,
     });
   });
@@ -167,7 +191,7 @@ function marketFromRows(
   for (const expiry of [...new Set(rows.map((r) => r.expiry))].sort()) {
     const expRows = rows.filter((r) => r.expiry === expiry);
     const spot = expRows[0].spot;
-    const forward = expRows.find((r) => r.forward)?.forward ?? spot;
+    const forward = expRows.find((r) => r.forward !== null && r.forward > 0)?.forward ?? spot;
     const calls: Record<number, OptionContract> = {};
     const puts: Record<number, OptionContract> = {};
     for (const r of expRows) {
@@ -199,11 +223,11 @@ function marketFromRows(
       (best, k) => (Math.abs(k - spot) < Math.abs(best - spot) ? k : best),
       strikes[0] ?? spot,
     );
-    const atmIvRow = expRows.find((r) => r.strike === atmStrike && r.ivPct);
+    const atmIvRow = expRows.find((r) => r.strike === atmStrike && r.ivPct !== null && r.ivPct > 0);
     chains[expiry] = {
       expiry,
       atmStrike,
-      atmIv: atmIvRow?.ivPct ? atmIvRow.ivPct / 100 : null,
+      atmIv: atmIvRow?.ivPct && atmIvRow.ivPct > 0 ? atmIvRow.ivPct / 100 : null,
       futurePrice: forward,
       calls,
       puts,
@@ -272,33 +296,37 @@ export function backtestHistoricalChains(args: {
     }
     const gen = generateRankedStrategies({
       market,
-      filters: { ...filters, primaryExpiry: expiry },
+      filters: { ...filters, primaryExpiry: expiry, maxResults: Number.MAX_SAFE_INTEGER },
       pricing: args.pricing,
       charges: args.charges,
       margin: args.margin,
       nowMs: Date.parse(`${date}T10:00:00Z`),
     });
-    const top = gen.strategies[0];
+    const top = gen.strategies.find((s) => !s.analytics.isMultiExpiry);
     if (!top) {
-      skipped.push({ date, symbol, reason: gen.notes[0] ?? 'no candidate evaluated' });
-      continue;
-    }
-    if (top.analytics.isMultiExpiry) {
-      skipped.push({ date, symbol, reason: 'top candidate is multi-expiry; intrinsic settlement not applicable' });
+      skipped.push({
+        date,
+        symbol,
+        reason: gen.strategies.length > 0
+          ? 'only multi-expiry candidates available; intrinsic settlement not applicable'
+          : (gen.notes[0] ?? 'no candidate evaluated'),
+      });
       continue;
     }
     let gross = 0;
     let premiumTurnover = 0;
+    const exitPrices: number[] = [];
     for (const leg of top.legs) {
       const intrinsic =
         leg.optionType === 'CE'
           ? Math.max(0, settlementSpot - leg.strike)
           : Math.max(0, leg.strike - settlementSpot);
+      exitPrices.push(intrinsic);
       const qty = (leg.action === 'BUY' ? 1 : -1) * leg.lots * leg.lotSize;
       gross += (intrinsic - leg.entryPrice) * qty;
       premiumTurnover += leg.entryPrice * leg.lots * leg.lotSize;
     }
-    const charges = calculateStrategyCharges(top.legs, args.charges).total;
+    const charges = calculateStrategyCharges(top.legs, args.charges, exitPrices, settlementSpot).total;
     const slippage = (premiumTurnover * slippagePct) / 100;
     const realisedPnl = Math.round(gross - charges - slippage);
     rawTrades.push({

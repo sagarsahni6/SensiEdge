@@ -129,6 +129,60 @@ describe('NVIDIA NIM client', () => {
     expect(stripReasoningTrace('x</think>y')).toBe('y');
   });
 
+  it('handles JSON reply when stream=true, reports reasoning-only truncation, and retries empty stream non-streaming', async () => {
+    // Server returns application/json despite stream=true.
+    const seenJson: string[] = [];
+    const jsonStreamFetch = vi.fn(async () => completion('Direct JSON reply')) as unknown as typeof fetch;
+    const direct = await nimChatCompletion({
+      apiKey: 'k', model: 'm', messages: [{ role: 'user', content: 'hi' }],
+      fetchImpl: jsonStreamFetch, onToken: (_d, full) => seenJson.push(full),
+    });
+    expect(direct.text).toBe('Direct JSON reply');
+    expect(seenJson).toEqual(['Direct JSON reply']);
+
+    // Reasoning-only SSE stream reports clear diagnostic error.
+    const reasoningOnly = [
+      'data: {"choices":[{"delta":{"reasoning_content":"thinking..."},"finish_reason":"length"}]}\n\n',
+      'data: [DONE]\n\n',
+    ].join('');
+    const reasoningFetch = vi.fn(async () => new Response(reasoningOnly, {
+      status: 200, headers: { 'Content-Type': 'text/event-stream' },
+    })) as unknown as typeof fetch;
+    await expect(nimChatCompletion({
+      apiKey: 'k', model: 'm', messages: [{ role: 'user', content: 'hi' }],
+      maxTokens: 1400, fetchImpl: reasoningFetch, onToken: () => {},
+    })).rejects.toThrow(/reasoning/i);
+
+    // AiService retries once non-streaming with larger max_tokens when streaming returns empty.
+    let callIdx = 0;
+    const seenRetry: string[] = [];
+    const streamFlags: boolean[] = [];
+    const maxTokenList: number[] = [];
+    const retryFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { stream: boolean; max_tokens: number };
+      streamFlags.push(body.stream);
+      maxTokenList.push(body.max_tokens);
+      callIdx += 1;
+      if (callIdx === 1) {
+        return new Response('data: [DONE]\n\n', {
+          status: 200, headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      return completion('Recovered market brief.');
+    }) as unknown as typeof fetch;
+    const { svc } = await serviceWith(retryFetch);
+    const out = await svc.run({
+      requestId: 'stream-retry',
+      settings,
+      snapshot: snapshot('market-brief'),
+      onToken: (_d, full) => seenRetry.push(full),
+    });
+    expect(out.text).toBe('Recovered market brief.');
+    expect(streamFlags).toEqual([true, false]);
+    expect(maxTokenList).toEqual([2800, 4096]);
+    expect(seenRetry).toEqual(['Recovered market brief.']);
+  });
+
   it.each([
     [401, 'auth'], [403, 'forbidden'], [404, 'model_unavailable'],
     [429, 'rate_limited'], [500, 'server'],

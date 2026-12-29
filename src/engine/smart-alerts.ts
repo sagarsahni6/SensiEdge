@@ -33,7 +33,10 @@ export function evaluateSmartAlerts(
       level: 'WARN',
     });
   }
-  const rows = [...snapshots].sort((a, b) => a.ts - b.ts);
+  const rows = snapshots
+    .filter((r) => r.underlying.toUpperCase() === m.underlying.toUpperCase() && Number.isFinite(r.ts))
+    .filter((r) => nowMs - r.ts <= 30 * 60_000)
+    .sort((a, b) => a.ts - b.ts);
   const prev = rows[rows.length - 2];
   const last = rows[rows.length - 1];
   if (spot > 0 && prev) {

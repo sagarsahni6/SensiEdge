@@ -172,10 +172,12 @@ function mount(): void {
     const up = () => {
       head.removeEventListener('pointermove', move);
       head.removeEventListener('pointerup', up);
+      head.removeEventListener('pointercancel', up);
       persist();
     };
     head.addEventListener('pointermove', move);
     head.addEventListener('pointerup', up);
+    head.addEventListener('pointercancel', up);
   });
 
   const send = (payload: unknown): Promise<{ ok: boolean; error?: string; message?: string; overlay?: OverlayStatus } | undefined> =>
@@ -192,10 +194,13 @@ function mount(): void {
 
   const renderStatus = (st: OverlayStatus | undefined) => {
     if (!st) {
-      statusEl.textContent = 'UNAVAILABLE — extension state not reachable';
+      const ctxLost = !chrome.runtime?.id;
+      statusEl.textContent = ctxLost
+        ? 'Extension reloaded — refresh this Sensibull tab once.'
+        : 'UNAVAILABLE — extension state not reachable';
       dot.className = 'dot stale';
       builderBtn.disabled = true;
-      builderBtn.title = 'Unavailable';
+      builderBtn.title = ctxLost ? 'Refresh this Sensibull tab to reconnect' : 'Unavailable';
       return;
     }
     const ao = st.autoOpen;
@@ -235,7 +240,7 @@ function mount(): void {
   };
   void poll();
   const pollId = window.setInterval(() => {
-    if (!document.getElementById(HOST_ID)) {
+    if (!chrome.runtime?.id || !document.getElementById(HOST_ID)) {
       window.clearInterval(pollId);
       return;
     }
@@ -248,8 +253,10 @@ function mount(): void {
       if (!action) return;
       btn.disabled = true;
       const resp = await send({ type: 'OVERLAY_ACTION', action });
-      btn.disabled = false;
-      msgEl.textContent = resp?.message ?? resp?.error ?? 'No response from extension.';
+      if (btn !== builderBtn) btn.disabled = false;
+      msgEl.textContent = !chrome.runtime?.id
+        ? 'Extension reloaded — refresh this tab once.'
+        : (resp?.message ?? resp?.error ?? 'No response from extension.');
       if (resp?.overlay) renderStatus(resp.overlay);
       else void poll();
     });
@@ -267,7 +274,19 @@ function ensureMounted(): void {
 ensureMounted();
 // Survive SPA navigation / DOM replacement.
 const observer = new MutationObserver(() => {
+  if (!chrome.runtime?.id) {
+    observer.disconnect();
+    window.clearInterval(ensureTimer);
+    return;
+  }
   if (!document.getElementById(HOST_ID)) ensureMounted();
 });
 observer.observe(document.documentElement, { childList: true });
-window.setInterval(ensureMounted, 5000);
+const ensureTimer = window.setInterval(() => {
+  if (!chrome.runtime?.id) {
+    observer.disconnect();
+    window.clearInterval(ensureTimer);
+    return;
+  }
+  ensureMounted();
+}, 5000);

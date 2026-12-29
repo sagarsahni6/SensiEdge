@@ -1,3 +1,4 @@
+import { isSensibullHttpsUrl } from '../engine/security-validation';
 import { useAppStore } from '../store/useAppStore';
 import type { ScannerStatus } from './utils/opportunities';
 
@@ -87,6 +88,7 @@ export function sensibullHomeUrl(): string {
 
 /** Open a Sensibull page in a new tab (manual, user-initiated only). */
 export function openSensibullPage(url: string): void {
+  if (!isSensibullHttpsUrl(url)) return;
   try {
     if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
       void chrome.tabs.create({ url, active: true });

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
+import { echarts } from './echarts-setup';
 import type { IntradaySnapshotRow } from '../../types/market';
 
 interface IntradayTrendChartProps {
@@ -36,6 +36,7 @@ export function IntradayTrendChart({
   useEffect(() => {
     const chart = instRef.current;
     if (!chart || rows.length === 0) return;
+    chart.resize();
     const textColor = '#475569';
     const gridColor = '#e2e8f0';
     const labels = rows.map((r) =>
@@ -50,6 +51,7 @@ export function IntradayTrendChart({
         title: { text: title, left: 6, top: 0, textStyle: { color: textColor, fontSize: 10, fontWeight: 600 } },
         tooltip: {
           trigger: 'axis',
+          renderMode: 'richText',
           backgroundColor: '#fff',
           borderColor: '#cbd5e1',
           textStyle: { color: '#0f172a', fontSize: 11 },
@@ -81,17 +83,22 @@ export function IntradayTrendChart({
     );
   }, [rows, metric, title, color ]);
 
-  if (rows.length === 0) {
-    return (
-      <div role="img" aria-label={`${title} intraday trend, ${rows.length} snapshots` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
-        No chart data yet.
-      </div>
-    );
-  }
+  const hasData = rows.length > 0;
+  const ariaLabel = `${title} intraday trend, ${rows.length} snapshots`;
   return (
     <div>
-      <div ref={ref} role="img" aria-label={`${title} intraday trend, ${rows.length} snapshots`} style={{ width: '100%', height }} />
-      <div className="dim" style={{ fontSize: 9.5 }}>{`${title} intraday trend, ${rows.length} snapshots`}</div>
+      {!hasData && (
+        <div role="img" aria-label={`${ariaLabel} — no data yet`} className="empty-state" style={{ height, fontSize: 11 }}>
+          No chart data yet.
+        </div>
+      )}
+      <div
+        ref={ref}
+        role="img"
+        aria-label={ariaLabel}
+        style={{ width: '100%', height, display: hasData ? 'block' : 'none' }}
+      />
+      {hasData && <div className="dim" style={{ fontSize: 9.5 }}>{ariaLabel}</div>}
     </div>
   );
 }

@@ -7,9 +7,11 @@ import {
 } from '../ui/utils/opportunities';
 
 function csvEscape(v: string | number | null | undefined): string {
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
   let s = v === null || v === undefined ? '' : String(v);
-  // Neutralise spreadsheet formula injection (=, +, -, @, tab/CR prefixes).
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  // Neutralise spreadsheet formula injection (=, +, -, @, tab/CR prefixes) without breaking plain numeric strings.
+  const isPlainNumber = /^-?\d+(?:\.\d+)?$/.test(s);
+  if (!isPlainNumber && /^[ \t\r]*[=+\-@\t\r]/.test(s)) s = `'${s}`;
   if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
 }

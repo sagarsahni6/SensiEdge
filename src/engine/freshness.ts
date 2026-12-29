@@ -52,8 +52,8 @@ export function assessFreshness(
       `Selected expiry ${market.selectedExpiry} differs from requested ${expiryHint}; using ${expiry}.`,
     );
   }
-  const sample = [...Object.values(chain.calls), ...Object.values(chain.puts)].slice(0, 40);
-  const foreign = sample.find(
+  const allContracts = [...Object.values(chain.calls), ...Object.values(chain.puts)];
+  const foreign = allContracts.find(
     (c) => c.underlying.toUpperCase() !== market.underlying.toUpperCase() || c.expiry !== expiry,
   );
   if (foreign) {

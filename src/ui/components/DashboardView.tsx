@@ -49,13 +49,15 @@ import { exportOpportunitiesCsv, triggerDownload } from '../../exports/csv-expor
 import { serializeSavedOpportunityJson } from '../../exports/json-export';
 import { copyStrategySummary, openInSensibullBuilder } from '../../exports/builder-bridge';
 import { WeightsEditor } from './WeightsEditor';
+import { DraftNumberInput } from './DraftNumberInput';
 
 /** Bounded cross-symbol generation from hub data (debounced by caller). */
-export function generateOpportunities(): { rows: OpportunityRow[]; generatedAt: number } {
+export function generateOpportunities(): { rows: OpportunityRow[]; generatedAt: number; diagnostics: string[] } {
   const s = useAppStore.getState();
   const hub = s.hub;
   const generatedAt = Date.now();
-  if (!hub) return { rows: [], generatedAt };
+  const diagnostics: string[] = [];
+  if (!hub) return { rows: [], generatedAt, diagnostics: ['Hub not connected yet.'] };
   const universe = new Set(
     s.scannerConfig.scope === 'indices'
       ? configuredSymbols(s.watchlist.indices, [])
@@ -64,7 +66,8 @@ export function generateOpportunities(): { rows: OpportunityRow[]; generatedAt: 
   const rows: OpportunityRow[] = [];
   for (const market of Object.values(hub.underlyings)) {
     if (!universe.has(market.underlying.toUpperCase())) continue;
-    if (Object.keys(market.chains).length === 0) continue;
+    const chains = Object.values(market.chains);
+    if (chains.length === 0) continue;
     try {
       const gen = generateRankedStrategies({
         market,
@@ -74,19 +77,33 @@ export function generateOpportunities(): { rows: OpportunityRow[]; generatedAt: 
         margin: s.settings.margin,
         nowMs: generatedAt,
       });
-      const regimeLabel = classifyRegime(market, s.snapshots).label;
+      if (gen.strategies.length === 0) {
+        const sampleLot = chains.flatMap((ch) => [...Object.values(ch.calls), ...Object.values(ch.puts)]).find((c) => c.lotSize > 0)?.lotSize ?? 0;
+        const src = [...new Set(chains.map((ch) => ch.source))].join('/');
+        const reasons = [
+          `src=${src}`,
+          sampleLot <= 0 ? 'lotSize=0 (awaiting metacache/API)' : `lot=${sampleLot}`,
+          s.filters.enforceLiquidity ? 'enforceLiquidity=ON' : null,
+          `enum=${gen.enumeratedCount}`,
+          gen.invalidCount > 0 ? `invalid=${gen.invalidCount}` : null,
+          gen.filteredOutCount > 0 ? `filtered=${gen.filteredOutCount}` : null,
+        ].filter(Boolean);
+        diagnostics.push(`${market.underlying}: 0 strategies (${reasons.join(', ')})`);
+      }
+      const symSnaps = s.snapshots.filter((r) => r.underlying.toUpperCase() === market.underlying.toUpperCase());
+      const regimeLabel = classifyRegime(market, symSnaps).label;
       for (const strat of gen.strategies.slice(0, 6)) {
         rows.push(
           toOpportunityRow(market.underlying, strat as EnrichedStrategy, s.filters.weights, {
-            dataUpdatedAt: market.lastUpdatedAt,
+            dataUpdatedAt: strat.dataUpdatedAt ?? market.lastUpdatedAt,
             regimeLabel,
             nowMs: generatedAt,
             freshnessMaxAgeSec: s.settings.profit.freshnessMaxAgeSec,
           }),
         );
       }
-    } catch {
-      // One bad symbol must not blank the dashboard; scanner status shows failures.
+    } catch (err) {
+      diagnostics.push(`${market.underlying}: generation error (${err instanceof Error ? err.message : String(err)})`);
     }
   }
   return {
@@ -94,6 +111,7 @@ export function generateOpportunities(): { rows: OpportunityRow[]; generatedAt: 
       (a, b) => b.breakdown.total - a.breakdown.total,
     ),
     generatedAt,
+    diagnostics,
   };
 }
 
@@ -122,7 +140,9 @@ export function DashboardView() {
   const loadStrategyIntoBuilder = useAppStore((s) => s.loadStrategyIntoBuilder);
   const storageError = useAppStore((s) => s.storageError);
   const aiReviews = useAppStore((s) => s.aiReviews);
+  const snapshots = useAppStore((s) => s.snapshots);
   const [showWeights, setShowWeights] = useState(false);
+  const [genDiagnostics, setGenDiagnostics] = useState<string[]>([]);
   const [nowMs, setNowMs] = useState(Date.now());
   const lastGenRef = useRef(0);
   const genTimerRef = useRef<number | null>(null);
@@ -140,14 +160,15 @@ export function DashboardView() {
 
   const regenerate = useCallback(() => {
     lastGenRef.current = Date.now();
-    const { rows, generatedAt } = generateOpportunities();
+    const { rows, generatedAt, diagnostics } = generateOpportunities();
     setOpportunities(rows, generatedAt);
+    setGenDiagnostics(diagnostics);
   }, [setOpportunities]);
 
   // Bounded/debounced regeneration: at most every 15s while hub data flows.
   const hubSignature = hub
     ? Object.values(hub.underlyings)
-        .map((m) => `${m.underlying}:${Object.keys(m.chains).length}`)
+        .map((m) => `${m.underlying}:${Object.keys(m.chains).length}:${m.lastUpdatedAt}`)
         .sort()
         .join(',')
     : '';
@@ -165,28 +186,44 @@ export function DashboardView() {
     };
   }, [hubSignature, regenerate]);
 
-  // Instant re-rank from cached metrics when weights change.
-  const ranked = useMemo(() => rerankOpportunities(opportunities, weights), [opportunities, weights]);
+  // Instant re-rank from cached metrics when weights change, and keep stale flags live as data ages.
+  const staleBucket = Math.floor(nowMs / 5000);
+  const ranked = useMemo(() => {
+    const checkNow = staleBucket * 5000;
+    const maxAgeMs = settings.profit.freshnessMaxAgeSec * 1000;
+    const refreshed = opportunities.map((r) => ({
+      ...r,
+      stale: maxAgeMs > 0 ? r.dataUpdatedAt === null || checkNow - r.dataUpdatedAt > maxAgeMs : r.dataUpdatedAt === null,
+    }));
+    return assignWinnerCategories(rerankOpportunities(refreshed, weights));
+  }, [opportunities, weights, staleBucket, settings.profit.freshnessMaxAgeSec]);
   const visible = useMemo(
-    () => filterSortOpportunities(assignWinnerCategories(ranked), filters),
+    () => filterSortOpportunities(ranked, filters),
     [ranked, filters],
   );
   const selected = visible.find((r) => r.id === selectedId) ?? ranked.find((r) => r.id === selectedId) ?? null;
   const top = ranked.find((r) => !r.stale) ?? ranked[0] ?? null;
 
   const configured = configuredSymbols(watchlist.indices, watchlist.stocks);
-  const configuredCount = scannerStatus?.configuredCount ?? configured.length;
+  const configuredCount =
+    scannerStatus && scannerStatus.configuredCount > 0 ? scannerStatus.configuredCount : configured.length;
   const hubSymbols = hub ? Object.values(hub.underlyings) : [];
+  const hubWithChains = hubSymbols.filter((m) => Object.keys(m.chains).length > 0);
+  const apiChainSymbols = hubWithChains.filter((m) => Object.values(m.chains).some((ch) => ch.source !== 'DOM')).length;
+  const domOnlySymbols = hubWithChains.length - apiChainSymbols;
   const staleLocal = hubSymbols.filter(
     (m) => nowMs - m.lastUpdatedAt > settings.profit.freshnessMaxAgeSec * 1000,
   ).length;
-  const scannedCount = scannerStatus?.scannedCount ?? hubSymbols.filter((m) => Object.keys(m.chains).length > 0).length;
+  const scannedCount = scannerStatus?.scannedCount ?? hubWithChains.length;
   const staleCount = scannerStatus?.staleCount ?? staleLocal;
   const failedCount = scannerStatus?.failedCount ?? 0;
   const activeMarket = hub?.activeUnderlying ? hub.underlyings[hub.activeUnderlying] : hubSymbols[0];
+  const activeSnaps = activeMarket
+    ? snapshots.filter((r) => r.underlying.toUpperCase() === activeMarket.underlying.toUpperCase())
+    : [];
   const live = liveStatus(activeMarket ?? null, nowMs, settings.profit.freshnessMaxAgeSec);
   const regimeLabel = activeMarket
-    ? classifyRegime(activeMarket, useAppStore.getState().snapshots).label
+    ? classifyRegime(activeMarket, activeSnaps).label
     : 'Unclear';
   const scannerState = scannerStatus?.state ?? 'idle';
   const symbolsInRows = [...new Set(ranked.map((r) => r.symbol))].sort();
@@ -279,6 +316,7 @@ export function DashboardView() {
           <div>Market ({activeMarket?.underlying ?? '—'}): <strong>{live.status}</strong>{live.ageSec !== null ? ` ${live.ageSec}s` : ''}</div>
           <div>Configured: <strong>{configuredCount}</strong> ({watchlist.indices.length} indices + {watchlist.stocks.length} stocks)</div>
           <div>Scanned: <strong>{scannedCount}</strong> • Stale: <strong>{staleCount}</strong> • Failed: <strong>{failedCount}</strong></div>
+          <div>Hub chains: <strong>{hubWithChains.length}</strong> ({apiChainSymbols} API/WS, {domOnlySymbols} DOM)</div>
           <div>Managed tabs: <strong>{scannerStatus ? scannerStatus.managedTabs.length : 'unavailable'}</strong> • Pool: <strong>{scannerStatus?.poolSize ?? scannerConfig.poolSize}</strong></div>
           <div>Last refresh: {timestampWithAge(scannerStatus?.lastRefreshAt ?? opportunitiesGeneratedAt, nowMs)}</div>
           <div>Next refresh: {scannerStatus?.nextRefreshAt ? timestampWithAge(scannerStatus.nextRefreshAt, nowMs) : 'unavailable'}</div>
@@ -337,23 +375,16 @@ export function DashboardView() {
           >
             <Download size={11} aria-hidden="true" /> Export CSV
           </button>
-          <label htmlFor="scanner-pool-size" style={{ fontSize: 10.5 }}>
-            Pool size (8–12)
-          </label>
-          <input
+          <DraftNumberInput
             id="scanner-pool-size"
-            className="input mono"
-            type="number"
+            label="Pool size (8–12)"
+            value={scannerConfig.poolSize}
             min={8}
             max={12}
-            value={scannerConfig.poolSize}
-            style={{ width: 60 }}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              if (Number.isInteger(v) && v >= 8 && v <= 12) {
-                updateScannerConfig({ poolSize: v });
-                void scannerAction('Set pool size', () => setScannerPoolSize(v));
-              }
+            onCommit={(v) => {
+              const clamped = Math.max(8, Math.min(12, Math.round(v)));
+              updateScannerConfig({ poolSize: clamped });
+              void scannerAction('Set pool size', () => setScannerPoolSize(clamped));
             }}
           />
           <button className="btn btn-xs" onClick={() => void scannerAction('Close managed tabs', closeManagedTabs)}>
@@ -378,7 +409,7 @@ export function DashboardView() {
         )}
       </section>
 
-      {showWeights && <WeightsEditor />}
+      {showWeights && <WeightsEditor idPrefix="opp-weight" />}
 
       <section className="card" aria-label="Opportunity filters">
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'end' }}>
@@ -451,6 +482,18 @@ export function DashboardView() {
             No opportunities yet. Start the scanner (configured universe: {configuredCount} symbols)
             with a live Sensibull session, or open Option Chain tabs so hub data arrives.
             Nothing is fabricated — an empty table means no evaluated strategies.
+            {genDiagnostics.length > 0 && (
+              <div className="mono dim" style={{ fontSize: 9.5, marginTop: 6, textAlign: 'left', maxWidth: 520, marginInline: 'auto' }}>
+                {genDiagnostics.slice(0, 5).map((d) => (
+                  <div key={d}>{d}</div>
+                ))}
+              </div>
+            )}
+            {hub?.lastIngestError && (
+              <div className="neg mono" style={{ fontSize: 9.5, marginTop: 4 }} role="alert">
+                Last ingest error ({hub.invalidIngestCount ?? 0}): {hub.lastIngestError}
+              </div>
+            )}
             <div style={{ display: 'flex', gap: 6, justifyContent: 'center', marginTop: 8, flexWrap: 'wrap' }}>
               <button className="btn btn-primary btn-xs" onClick={() => void start()}>Start scanner</button>
               <button className="btn btn-xs" onClick={() => void ensurePages({ trigger: 'manual', manual: true, toast: true })}>
@@ -558,6 +601,10 @@ export function DashboardView() {
                         </button>
                         <button className="btn btn-xs" aria-label={`Compare ${row.symbol} ${row.strategy.name}`}
                           onClick={() => {
+                            if (compareIds.length >= 4) {
+                              setToast('Compare holds at most 4 snapshots. Remove one before adding another.');
+                              return;
+                            }
                             const snap = snapshotOpportunity(row);
                             saveOpportunity(snap);
                             toggleCompare(snap.id);
@@ -594,6 +641,7 @@ export function DashboardView() {
 
       {selected && (
         <OpportunityDetail
+          key={selected.id}
           row={selected}
           nowMs={nowMs}
           compareSelected={compareIds.length}
@@ -604,6 +652,11 @@ export function DashboardView() {
             setToast(`Saved ${selected.symbol} ${selected.strategy.name} snapshot.`);
           }}
           onCompare={() => {
+            if (compareIds.length >= 4) {
+              setToast('Compare holds at most 4 snapshots. Remove one before adding another.');
+              setActiveTab('compare');
+              return;
+            }
             const snap = snapshotOpportunity(selected);
             saveOpportunity(snap);
             toggleCompare(snap.id);

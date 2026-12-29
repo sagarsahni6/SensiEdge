@@ -25,11 +25,27 @@ export function parseLiveChartsDom(doc: Document, pageUrl: string, ts = Date.now
   if (!hasPage) return null;
 
   const { underlying, spot, spotChangePct } = parseSpotHeader(doc);
+  if (!underlying) return null;
   const metrics: IntradayChartMetrics = {};
+
+  // Extract available expiry IDs if present
+  const expSet = new Set<string>();
+  doc.querySelectorAll('input[id], button[id]').forEach((el) => {
+    const m = el.id.match(/(\d{4}-\d{2}-\d{2})/);
+    if (m) expSet.add(m[1]);
+  });
+  const checkedExpInput = doc.querySelector('input[id]:checked')?.id.match(/(\d{4}-\d{2}-\d{2})/)?.[1];
 
   const setNum = <K extends keyof IntradayChartMetrics>(key: K, val: number | null) => {
     if (val === null || !Number.isFinite(val)) return;
-    metrics[key] = { value: val, source: 'DOM', updatedAt: ts, page: 'live-options-charts' } as IntradayChartMetrics[K];
+    metrics[key] = {
+      value: val,
+      source: 'DOM',
+      updatedAt: ts,
+      page: 'live-options-charts',
+      underlying,
+      ...(checkedExpInput ? { expiry: checkedExpInput } : {}),
+    } as IntradayChartMetrics[K];
   };
 
   setNum('pcr', parseCurrentValue(cardText(doc, 'intraday-chart-pcr')));
@@ -50,8 +66,8 @@ export function parseLiveChartsDom(doc: Document, pageUrl: string, ts = Date.now
 
   const oiChgTxt = cardText(doc, 'intraday-chart-oi_change_options');
   if (oiChgTxt) {
-    const callM = oiChgTxt.match(/Call OI(?: Chg| Change)?\s*([+-]?[\d.,]+\s*(?:Cr|L|K)?)/i);
-    const putM = oiChgTxt.match(/Put OI(?: Chg| Change)?\s*([+-]?[\d.,]+\s*(?:Cr|L|K)?)/i);
+    const callM = oiChgTxt.match(/Call OI(?: Chg| Change)\s*([+-]?[\d.,]+\s*(?:Cr|L|K)?)/i);
+    const putM = oiChgTxt.match(/Put OI(?: Chg| Change)\s*([+-]?[\d.,]+\s*(?:Cr|L|K)?)/i);
     if (callM) setNum('callOiChange', parseCompactNumber(callM[1]));
     if (putM) setNum('putOiChange', parseCompactNumber(putM[1]));
   }
@@ -67,12 +83,6 @@ export function parseLiveChartsDom(doc: Document, pageUrl: string, ts = Date.now
     }
   }
 
-  // Extract available expiry IDs if present
-  const expSet = new Set<string>();
-  doc.querySelectorAll('input[id], button[id]').forEach((el) => {
-    const m = el.id.match(/(\d{4}-\d{2}-\d{2})/);
-    if (m) expSet.add(m[1]);
-  });
   const availableExpiries = Array.from(expSet).sort();
 
   // If no card ID matched, fallback to simple text extraction

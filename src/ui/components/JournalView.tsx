@@ -41,6 +41,7 @@ function BucketTable({ title, rows }: { title: string; rows: ReturnType<typeof c
 export function JournalView() {
   const aiReviews = useAppStore((s) => s.aiReviews);
   const updateAiReviewOutcome = useAppStore((s) => s.updateAiReviewOutcome);
+  const setToast = useAppStore((s) => s.setToast);
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [pnlInputs, setPnlInputs] = useState<Record<number, string>>({});
 
@@ -66,19 +67,33 @@ export function JournalView() {
 
   const close = (e: JournalEntry, outcome: Exclude<JournalOutcome, 'OPEN'>) => {
     if (!e.id) return;
-    const pnl = Number(pnlInputs[e.id]);
-    if (!Number.isFinite(pnl)) return;
+    const raw = (pnlInputs[e.id] ?? '').trim();
+    const pnl = Number(raw);
+    if (!raw || !Number.isFinite(pnl)) {
+      setToast('Enter realised P&L in ₹ before closing.');
+      return;
+    }
     chrome.runtime?.sendMessage?.(
       { type: 'CLOSE_JOURNAL', id: e.id, realisedPnl: pnl, outcome },
-      () => {
-        // Link outcome to matching AI reviews (same symbol/family/name, no outcome yet).
+      (resp) => {
+        if (chrome.runtime?.lastError || !resp?.ok) {
+          setToast(resp?.error ?? chrome.runtime?.lastError?.message ?? 'Could not close journal entry.');
+          return;
+        }
+        // Strict outcome linking: match journalKey when populated (or same symbol/family/name/IST day for legacy records).
+        const entryDay = new Date(e.ts + 5.5 * 3600_000).toISOString().slice(0, 10);
         for (const review of aiReviews) {
-          if (
-            review.outcomeWin === undefined &&
+          if (review.outcomeWin !== undefined) continue;
+          const strictMatch = Boolean(review.journalKey && review.journalKey === e.key);
+          const legacyMatch =
+            !review.journalKey &&
             review.symbol === e.symbol &&
             review.family === e.family &&
-            review.strategyName === e.name
-          ) updateAiReviewOutcome(review.id, pnl);
+            review.strategyName === e.name &&
+            new Date(review.createdAt + 5.5 * 3600_000).toISOString().slice(0, 10) === entryDay;
+          if (strictMatch || legacyMatch) {
+            updateAiReviewOutcome(review.id, pnl);
+          }
         }
         load();
       },

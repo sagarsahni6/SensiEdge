@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
+import type { SeriesOption } from 'echarts';
+import { echarts } from './echarts-setup';
 import type { PayoffCurvePoint } from '../../types/strategy';
 
 export interface OverlayCurve {
@@ -52,6 +53,7 @@ export function PayoffChart({
   useEffect(() => {
     const chart = instRef.current;
     if (!chart || curve.length === 0) return;
+    chart.resize();
 
     const textColor = '#475569';
     const gridColor = '#e2e8f0';
@@ -78,12 +80,12 @@ export function PayoffChart({
     if (putWall) markers.push({ value: putWall, text: `PW ${putWall}`, color: '#15803d', type: 'dotted', width: 1 });
     if (maxPain) markers.push({ value: maxPain, text: `MP ${maxPain}`, color: '#b45309', type: 'dashed', width: 1 });
     const xRange = Math.max(1, curve[curve.length - 1].spot - curve[0].spot);
-    const laneByValue = new Map<number, number>();
+    const laneByText = new Map<string, number>();
     let lane = 0;
     let prevValue: number | null = null;
     for (const m of [...markers].sort((a, b) => a.value - b.value)) {
       lane = prevValue !== null && m.value - prevValue < xRange * 0.09 ? lane + 1 : 0;
-      laneByValue.set(m.value, lane);
+      laneByText.set(m.text, lane);
       prevValue = m.value;
     }
     const markLines: Array<Record<string, unknown>> = [
@@ -97,7 +99,7 @@ export function PayoffChart({
           fontSize: 9.5,
           fontWeight: 600,
           position: 'end',
-          distance: 4 + (laneByValue.get(m.value) ?? 0) * 15,
+          distance: 4 + (laneByText.get(m.text) ?? 0) * 15,
           backgroundColor: 'rgba(255,255,255,0.88)',
           padding: [1, 3],
           borderRadius: 3,
@@ -122,7 +124,7 @@ export function PayoffChart({
           }
         : undefined;
 
-    let series: echarts.SeriesOption[];
+    let series: SeriesOption[];
     if (overlayCurves && overlayCurves.length > 0) {
       series = overlayCurves.map((ov, idx) => ({
         name: ov.name,
@@ -192,6 +194,7 @@ export function PayoffChart({
         grid: { left: 52, right: 16, top: 84, bottom: 26 },
         tooltip: {
           trigger: 'axis',
+          renderMode: 'richText',
           backgroundColor: '#ffffff',
           borderColor: '#cbd5e1',
           textStyle: { color: '#0f172a', fontSize: 11 },
@@ -224,17 +227,22 @@ export function PayoffChart({
     );
   }, [curve, compareCurve, overlayCurves, spot, breakevens, callWall, putWall, maxPain, expectedMove1Sd ]);
 
-  if (curve.length === 0) {
-    return (
-      <div role="img" aria-label={`Payoff chart at spot ${Math.round(spot)}, breakevens ${breakevens.length ? breakevens.map((b) => Math.round(b)).join(', ') : 'none'}` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
-        No chart data yet.
-      </div>
-    );
-  }
+  const hasData = curve.length > 0;
+  const ariaLabel = `Payoff chart at spot ${Math.round(spot)}, breakevens ${breakevens.length ? breakevens.map((b) => Math.round(b)).join(', ') : 'none'}`;
   return (
     <div>
-      <div ref={ref} role="img" aria-label={`Payoff chart at spot ${Math.round(spot)}, breakevens ${breakevens.length ? breakevens.map((b) => Math.round(b)).join(', ') : 'none'}`} style={{ width: '100%', height }} />
-      <div className="dim" style={{ fontSize: 9.5 }}>{`Payoff chart at spot ${Math.round(spot)}, breakevens ${breakevens.length ? breakevens.map((b) => Math.round(b)).join(', ') : 'none'}`}</div>
+      {!hasData && (
+        <div role="img" aria-label={`${ariaLabel} — no data yet`} className="empty-state" style={{ height, fontSize: 11 }}>
+          No chart data yet.
+        </div>
+      )}
+      <div
+        ref={ref}
+        role="img"
+        aria-label={ariaLabel}
+        style={{ width: '100%', height, display: hasData ? 'block' : 'none' }}
+      />
+      {hasData && <div className="dim" style={{ fontSize: 9.5 }}>{ariaLabel}</div>}
     </div>
   );
 }

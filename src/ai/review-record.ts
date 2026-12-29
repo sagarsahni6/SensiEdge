@@ -1,3 +1,4 @@
+import { journalKey } from '../engine/journal';
 import type { OpportunityRow } from '../ui/utils/opportunities';
 import type { AiResult, AiReviewRecord } from './types';
 
@@ -21,5 +22,6 @@ export function reviewRecordFromResult(row: OpportunityRow, result: AiResult): A
     confidence: structured.confidence,
     summary: structured.summary,
     mainRisk: judge.mainRisk,
+    journalKey: journalKey(row.symbol, row.strategy, result.createdAt),
   };
 }

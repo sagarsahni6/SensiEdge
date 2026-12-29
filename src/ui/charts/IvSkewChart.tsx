@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
+import { echarts } from './echarts-setup';
 import type { ExpiryChainData } from '../../types/market';
 
 interface IvSkewChartProps {
@@ -28,6 +28,7 @@ export function IvSkewChart({ chain, spot, height = 200 }: IvSkewChartProps) {
   useEffect(() => {
     const chart = instRef.current;
     if (!chart || !chain) return;
+    chart.resize();
 
     const strikes = Array.from(
       new Set([...Object.keys(chain.calls).map(Number), ...Object.keys(chain.puts).map(Number)]),
@@ -44,6 +45,7 @@ export function IvSkewChart({ chain, spot, height = 200 }: IvSkewChartProps) {
         grid: { left: 42, right: 12, top: 26, bottom: 26 },
         tooltip: {
           trigger: 'axis',
+          renderMode: 'richText',
           backgroundColor: '#fff',
           borderColor: '#cbd5e1',
           textStyle: { color: '#0f172a', fontSize: 11 },
@@ -85,17 +87,22 @@ export function IvSkewChart({ chain, spot, height = 200 }: IvSkewChartProps) {
     );
   }, [chain, spot ]);
 
-  if (!chain) {
-    return (
-      <div role="img" aria-label={`IV skew by strike at spot ${Math.round(spot)}` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
-        No chart data yet.
-      </div>
-    );
-  }
+  const hasData = Boolean(chain);
+  const ariaLabel = `IV skew by strike at spot ${Math.round(spot)}`;
   return (
     <div>
-      <div ref={ref} role="img" aria-label={`IV skew by strike at spot ${Math.round(spot)}`} style={{ width: '100%', height }} />
-      <div className="dim" style={{ fontSize: 9.5 }}>{`IV skew by strike at spot ${Math.round(spot)}`}</div>
+      {!hasData && (
+        <div role="img" aria-label={`${ariaLabel} — no data yet`} className="empty-state" style={{ height, fontSize: 11 }}>
+          No chart data yet.
+        </div>
+      )}
+      <div
+        ref={ref}
+        role="img"
+        aria-label={ariaLabel}
+        style={{ width: '100%', height, display: hasData ? 'block' : 'none' }}
+      />
+      {hasData && <div className="dim" style={{ fontSize: 9.5 }}>{ariaLabel}</div>}
     </div>
   );
 }

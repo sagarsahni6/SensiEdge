@@ -17,10 +17,20 @@ function strictSymbol(raw: string | null | undefined): string | null {
   return sanitizeSymbol(raw);
 }
 function chainContentHash(chain: ExpiryChainData): string {
-  const parts: string[] = [chain.expiry, String(chain.atmStrike), String(chain.futurePrice)];
+  const parts: string[] = [
+    chain.expiry,
+    String(chain.atmStrike),
+    String(chain.atmIv ?? ''),
+    String(chain.futurePrice),
+    String(chain.futureOi ?? ''),
+    String(chain.futureOiChange ?? ''),
+  ];
   for (const side of [chain.calls, chain.puts]) {
     for (const c of Object.values(side).sort((a,b)=>a.strike-b.strike)) {
-      parts.push(`${c.optionType}:${c.strike}:${c.ltp}:${c.oi}:${c.volume}:${c.iv ?? ''}:${c.bid ?? ''}:${c.ask ?? ''}`);
+      const g = c.greeks ? `${c.greeks.delta ?? ''},${c.greeks.gamma ?? ''},${c.greeks.theta ?? ''},${c.greeks.vega ?? ''}` : '';
+      parts.push(
+        `${c.optionType}:${c.strike}:${c.ltp}:${c.oi}:${c.oiChange}:${c.volume}:${c.iv ?? ''}:${c.bid ?? ''}:${c.ask ?? ''}:${c.bidQty ?? ''}:${c.askQty ?? ''}:${c.lotSize}:${c.token ?? ''}:${c.tradingsymbol ?? ''}:${c.isLiquid ? 1 : 0}:${g}`,
+      );
     }
   }
   let h = 2166136261;
@@ -62,8 +72,8 @@ function mergeContract(existing: OptionContract | undefined, incoming: OptionCon
     ? {
         bid: incoming.bid,
         ask: incoming.ask,
-        bidQty: incoming.bidQty ?? existing.bidQty,
-        askQty: incoming.askQty ?? existing.askQty,
+        bidQty: incoming.bidQty ?? null,
+        askQty: incoming.askQty ?? null,
         quoteUpdatedAt: incoming.quoteUpdatedAt ?? incoming.updatedAt,
       }
     : {
@@ -73,7 +83,17 @@ function mergeContract(existing: OptionContract | undefined, incoming: OptionCon
         askQty: existing.askQty,
         quoteUpdatedAt: existing.quoteUpdatedAt,
       };
-  // Partial WS ticks (and quotes_v2) preserve API greeks/IV/OI/volume/bid-ask when omitted
+  const incomingLiquidityUnknown = Boolean(
+    !incoming.isLiquid &&
+      incoming.liquidityWarnings?.some((w) => /partial quote/i.test(w)),
+  );
+  const preservedLiquidity = incomingLiquidityUnknown
+    ? {
+        isLiquid: existing.isLiquid,
+        liquidityWarnings: existing.liquidityWarnings,
+      }
+    : {};
+  // Partial WS ticks (and quotes_v2) preserve API greeks/IV/OI/volume/bid-ask/liquidity when omitted
   if (incoming.source === 'WS' && existing.source !== 'WS') {
     return {
       ...existing,
@@ -86,6 +106,7 @@ function mergeContract(existing: OptionContract | undefined, incoming: OptionCon
       iv: incoming.iv ?? existing.iv,
       greeks: incoming.greeks ?? existing.greeks,
       ...preservedQuote,
+      ...preservedLiquidity,
       source: 'WS',
       updatedAt: incoming.updatedAt,
     };
@@ -99,12 +120,14 @@ function mergeContract(existing: OptionContract | undefined, incoming: OptionCon
       oiChange: incoming.oiChange !== 0 ? incoming.oiChange : existing.oiChange,
       oiChangePct: incoming.oiChangePct ?? existing.oiChangePct,
       volume: incoming.volume > 0 ? incoming.volume : existing.volume,
+      lotSize: incoming.lotSize > 0 ? incoming.lotSize : existing.lotSize,
       tradingsymbol: incoming.tradingsymbol ?? existing.tradingsymbol,
       token: incoming.token ?? existing.token,
       iv: incoming.iv ?? existing.iv,
       greeks: incoming.greeks ?? existing.greeks,
       intrinsicForward: incoming.intrinsicForward ?? existing.intrinsicForward,
       ...preservedQuote,
+      ...preservedLiquidity,
     };
   }
   return existing;
@@ -116,8 +139,11 @@ function mergeChain(existing: ExpiryChainData | undefined, incoming: ExpiryChain
     return { ...incoming, contentHash: incomingHash, version: 1, dataUpdatedAt: incoming.dataUpdatedAt ?? incoming.updatedAt, receivedAt: incoming.receivedAt ?? incoming.updatedAt };
   }
   const existingHash = existing.contentHash ?? chainContentHash(existing);
+  const incPri = SOURCE_PRIORITY[incoming.source];
+  const exPri = SOURCE_PRIORITY[existing.source];
   // Re-parsing identical DOM must never renew freshness, especially over API/WS data.
-  if (incomingHash === existingHash) {
+  // Never let an equal hash block a higher-priority source upgrade (e.g., API/WS over DOM).
+  if (incomingHash === existingHash && incPri <= exPri) {
     return { ...existing, contentHash: existingHash, receivedAt: Math.max(existing.receivedAt ?? existing.updatedAt, incoming.receivedAt ?? incoming.updatedAt) };
   }
   const calls: Record<number, OptionContract> = { ...existing.calls };
@@ -135,11 +161,9 @@ function mergeChain(existing: ExpiryChainData | undefined, incoming: ExpiryChain
     if (merged !== puts[strike]) changed = true;
     puts[strike] = merged;
   }
-  if (!changed) {
+  if (!changed && incPri <= exPri) {
     return { ...existing, contentHash: existingHash, receivedAt: Math.max(existing.receivedAt ?? existing.updatedAt, incoming.receivedAt ?? incoming.updatedAt) };
   }
-  const incPri = SOURCE_PRIORITY[incoming.source];
-  const exPri = SOURCE_PRIORITY[existing.source];
   const useIncMeta = incPri >= exPri || incoming.updatedAt - existing.updatedAt > 15_000;
   const domOverApi = incoming.source === 'DOM' && existing.source !== 'DOM' && incoming.updatedAt - existing.updatedAt <= 15_000;
   const merged: ExpiryChainData = {
@@ -171,9 +195,20 @@ export class MultiTabStateHub {
   private underlyings: Record<string, UnderlyingMarketState> = {};
   private tabs = new Map<number, SourceHealth>();
   private blockedStrikes = new Set<string>();
+  private lotSizesBySymbol: Record<string, number> = {};
+  private oiProfileMeta: Record<string, { source: DataSourceKind; expiry: string | null; updatedAt: number }> = {};
   private activeUnderlying: string | null = null;
   private invalidIngestCount = 0;
   private lastIngestError: string | undefined;
+
+  private isContractBlocked(c: OptionContract): boolean {
+    if (this.blockedStrikes.size === 0) return Boolean(c.isBlocked);
+    const symHit = c.tradingsymbol ? this.blockedStrikes.has(c.tradingsymbol.toUpperCase()) : false;
+    const keyHit =
+      this.blockedStrikes.has(`${c.underlying}|${c.expiry}|${c.strike}|${c.optionType}`.toUpperCase()) ||
+      this.blockedStrikes.has(`${c.underlying}|${c.strike}${c.optionType}`.toUpperCase());
+    return symHit || keyHit;
+  }
 
   private ensureSymbol(symbolRaw: string): UnderlyingMarketState {
     const symbol = strictSymbol(symbolRaw) ?? 'UNAVAILABLE';
@@ -218,7 +253,9 @@ export class MultiTabStateHub {
     this.tabs.set(tabId, health);
     state.sources = Array.from(this.tabs.values()).filter((t) => t.underlying === sym);
 
+    let dataChanged = false;
     if (typeof ev.spotPrice === 'number' && ev.spotPrice > 0) {
+      const prevSpot = state.spotPrice;
       state.spotPrice = preferValue(state.spotPrice, {
         value: ev.spotPrice,
         source: ev.source,
@@ -228,8 +265,12 @@ export class MultiTabStateHub {
         dataUpdatedAt: ev.ts,
         receivedAt: ev.ts,
       });
+      if (state.spotPrice && state.spotPrice !== prevSpot && (state.spotPrice.value !== prevSpot?.value || state.spotPrice.source !== prevSpot?.source || ev.source !== 'DOM')) {
+        dataChanged = true;
+      }
     }
     if (typeof ev.spotChangePct === 'number') {
+      const prevChg = state.spotChangePct;
       state.spotChangePct = preferValue(state.spotChangePct, {
         value: ev.spotChangePct,
         source: ev.source,
@@ -239,9 +280,44 @@ export class MultiTabStateHub {
         dataUpdatedAt: ev.ts,
         receivedAt: ev.ts,
       });
+      if (state.spotChangePct && state.spotChangePct !== prevChg && (state.spotChangePct.value !== prevChg?.value || ev.source !== 'DOM')) {
+        dataChanged = true;
+      }
+    }
+    if (ev.symbolLotSizes && typeof ev.symbolLotSizes === 'object') {
+      for (const [rawSym, rawLs] of Object.entries(ev.symbolLotSizes)) {
+        const s = strictSymbol(rawSym);
+        if (!s || typeof rawLs !== 'number' || !Number.isFinite(rawLs) || rawLs <= 0 || rawLs > 1_000_000) continue;
+        this.lotSizesBySymbol[s] = rawLs;
+        const target = this.underlyings[s];
+        if (!target) continue;
+        // Backfill missing lotSize on DOM chains only from Sensibull's symbol-matched metacache.
+        if (target.lotSize !== rawLs && !Object.values(target.chains).some((ch) => ch.source !== 'DOM')) {
+          target.lotSize = rawLs;
+        }
+        let targetChanged = false;
+        for (const ch of Object.values(target.chains)) {
+          let chainChanged = false;
+          for (const side of [ch.calls, ch.puts]) {
+            for (const c of Object.values(side)) {
+              if (c.lotSize <= 0) {
+                c.lotSize = rawLs;
+                chainChanged = true;
+              }
+            }
+          }
+          if (chainChanged) {
+            ch.contentHash = chainContentHash(ch);
+            ch.version = (ch.version ?? 1) + 1;
+            targetChanged = true;
+          }
+        }
+        if (targetChanged && s === sym) dataChanged = true;
+      }
     }
     if (typeof ev.lotSize === 'number' && ev.lotSize > 0) {
       state.lotSize = ev.lotSize;
+      this.lotSizesBySymbol[sym] = ev.lotSize;
     }
 
     if (ev.availableExpiries && ev.availableExpiries.length > 0) {
@@ -256,9 +332,28 @@ export class MultiTabStateHub {
       if (!isValidCalendarExpiry(chain.expiry)) return;
       const contracts = [...Object.values(chain.calls), ...Object.values(chain.puts)];
       if (contracts.some((c) => c.underlying !== sym || c.expiry !== chain.expiry)) return;
-      state.chains[chain.expiry] = mergeChain(state.chains[chain.expiry], chain);
+      const knownLot = this.lotSizesBySymbol[sym];
+      if (knownLot && knownLot > 0) {
+        for (const c of contracts) {
+          if (c.lotSize <= 0) c.lotSize = knownLot;
+        }
+      }
+      const before = state.chains[chain.expiry];
+      const merged = mergeChain(before, chain);
+      if (this.blockedStrikes.size > 0) {
+        for (const c of [...Object.values(merged.calls), ...Object.values(merged.puts)]) {
+          c.isBlocked = this.isContractBlocked(c);
+        }
+      }
+      state.chains[chain.expiry] = merged;
+      if (!before || merged.updatedAt > before.updatedAt || merged.version !== before.version) {
+        dataChanged = true;
+      }
       const capturedLot = contracts.find((c) => c.lotSize > 0)?.lotSize;
-      if (capturedLot) state.lotSize = capturedLot;
+      if (capturedLot) {
+        state.lotSize = capturedLot;
+        this.lotSizesBySymbol[sym] = capturedLot;
+      }
       if (!state.availableExpiries.includes(chain.expiry)) state.availableExpiries = [...state.availableExpiries, chain.expiry].sort();
       if (!state.observedExpiry) state.observedExpiry = chain.expiry;
       state.selectedExpiry = state.userSelectedExpiry ?? state.observedExpiry;
@@ -276,12 +371,14 @@ export class MultiTabStateHub {
       for (const pc of ev.partialContracts) {
         const pcSym = strictSymbol(pc.underlying);
         if (!pcSym || !isValidCalendarExpiry(pc.expiry)) continue;
-        const pcState = pcSym === sym ? state : this.ensureSymbol(pcSym);
+        const pcState = pcSym === sym ? state : this.underlyings[pcSym];
+        if (!pcState) continue;
         const ch = pcState.chains[pc.expiry];
         if (!ch) continue;
         const before = pc.optionType === 'CE' ? ch.calls[pc.strike] : ch.puts[pc.strike];
         const merged = mergeContract(before, pc);
         if (merged === before) continue;
+        if (this.blockedStrikes.size > 0) merged.isBlocked = this.isContractBlocked(merged);
         if (pc.optionType === 'CE') ch.calls[pc.strike] = merged;
         else ch.puts[pc.strike] = merged;
         ch.updatedAt = Math.max(ch.updatedAt, pc.updatedAt);
@@ -291,10 +388,10 @@ export class MultiTabStateHub {
         ch.version = (ch.version ?? 1) + 1;
         if (pc.lotSize > 0) pcState.lotSize = pc.lotSize;
         pcState.lastUpdatedAt = Math.max(pcState.lastUpdatedAt, pc.updatedAt);
+        if (pcSym === sym) dataChanged = true;
       }
     }
 
-    // Merge intraday metrics
     if (ev.metrics) {
       const m = state.metrics;
       (Object.keys(ev.metrics) as Array<keyof IntradayChartMetrics>).forEach((k) => {
@@ -302,23 +399,39 @@ export class MultiTabStateHub {
         if (!incoming) return;
         if (incoming.underlying && incoming.underlying !== sym) return;
         if (incoming.expiry && state.selectedExpiry && incoming.expiry !== state.selectedExpiry) return;
-        const merged = preferValue(
-          m[k] as SourcedValue<number | string> | undefined,
-          incoming as SourcedValue<number | string>,
-        );
+        const prev = m[k] as SourcedValue<number | string> | undefined;
+        const merged = preferValue(prev, incoming as SourcedValue<number | string>);
         if (merged) {
           (m as Record<string, SourcedValue<number | string>>)[k] = merged;
+          if (merged !== prev && (merged.value !== prev?.value || ev.source !== 'DOM')) dataChanged = true;
         }
       });
     }
 
     if (ev.oiProfile && ev.oiProfile.length > 0) {
-      state.oiProfile = ev.oiProfile;
+      const prevMeta = this.oiProfileMeta[sym];
+      const incExp = ev.selectedExpiry ?? state.selectedExpiry ?? null;
+      const shouldReplace =
+        !prevMeta ||
+        (ev.ts >= prevMeta.updatedAt - 1000 &&
+          (SOURCE_PRIORITY[ev.source] >= SOURCE_PRIORITY[prevMeta.source] || ev.ts - prevMeta.updatedAt > 15_000));
+      if (shouldReplace) {
+        state.oiProfile = ev.oiProfile;
+        this.oiProfileMeta[sym] = { source: ev.source, expiry: incExp, updatedAt: ev.ts };
+        dataChanged = true;
+      }
     } else {
-      // Derive OI profile from primary chain when available and API oiProfile isn't present
+      const prevMeta = this.oiProfileMeta[sym];
       const primaryExp = state.selectedExpiry ?? Object.keys(state.chains).sort()[0];
       const ch = primaryExp ? state.chains[primaryExp] : undefined;
-      if (ch) {
+      const canDerive =
+        ch &&
+        (state.oiProfile.length === 0 ||
+          !prevMeta ||
+          prevMeta.source !== 'API' ||
+          prevMeta.expiry !== primaryExp ||
+          ch.updatedAt - prevMeta.updatedAt > 15_000);
+      if (canDerive && ch) {
         const strikes = Array.from(
           new Set([...Object.keys(ch.calls).map(Number), ...Object.keys(ch.puts).map(Number)]),
         ).sort((a, b) => a - b);
@@ -329,6 +442,7 @@ export class MultiTabStateHub {
           callOiChange: ch.calls[s]?.oiChange ?? 0,
           putOiChange: ch.puts[s]?.oiChange ?? 0,
         }));
+        this.oiProfileMeta[sym] = { source: ch.source, expiry: primaryExp ?? null, updatedAt: ch.updatedAt };
       }
     }
     if (ev.oiActiveTab) state.oiActiveTab = ev.oiActiveTab;
@@ -340,9 +454,11 @@ export class MultiTabStateHub {
         legs: ev.builderState.legs.length > 0 ? ev.builderState.legs : state.builderState?.legs ?? [],
         exactMargin: ev.builderState.exactMargin ?? state.builderState?.exactMargin,
       };
+      dataChanged = true;
     }
     if (ev.fiiDii) {
       state.fiiDii = { ...state.fiiDii, ...ev.fiiDii };
+      dataChanged = true;
     }
 
     if (ev.blockedStrikes && ev.blockedStrikes.length > 0) {
@@ -351,18 +467,19 @@ export class MultiTabStateHub {
       for (const uState of Object.values(this.underlyings)) {
         for (const ch of Object.values(uState.chains)) {
           for (const c of [...Object.values(ch.calls), ...Object.values(ch.puts)]) {
-            const symHit = c.tradingsymbol ? this.blockedStrikes.has(c.tradingsymbol.toUpperCase()) : false;
-            const keyHit =
-              this.blockedStrikes.has(`${c.underlying}|${c.expiry}|${c.strike}|${c.optionType}`) ||
-              this.blockedStrikes.has(`${c.underlying}|${c.strike}${c.optionType}`);
-            c.isBlocked = symHit || keyHit;
+            c.isBlocked = this.isContractBlocked(c);
           }
         }
       }
     }
 
     state.tickCount += 1;
-    state.lastUpdatedAt = Math.max(state.lastUpdatedAt, ev.ts);
+    // Never advance lastUpdatedAt on unchanged DOM re-parses (freshness bypass guard).
+    if (dataChanged || state.lastUpdatedAt === 0) {
+      const chainMaxTs = Object.values(state.chains).reduce((mx, c) => Math.max(mx, c.updatedAt), 0);
+      const bestTs = dataChanged ? ev.ts : chainMaxTs || state.lastUpdatedAt;
+      state.lastUpdatedAt = Math.max(state.lastUpdatedAt, bestTs);
+    }
     return state;
   }
 
@@ -423,8 +540,26 @@ export class MultiTabStateHub {
     if (snapshot.underlyings && typeof snapshot.underlyings === 'object') {
       for (const [k, incoming] of Object.entries(snapshot.underlyings)) {
         const sym = strictSymbol(k);
-        if (sym && !this.underlyings[sym] && incoming) {
-          this.underlyings[sym] = incoming;
+        if (
+          sym &&
+          !this.underlyings[sym] &&
+          incoming &&
+          typeof incoming === 'object' &&
+          incoming.chains &&
+          typeof incoming.chains === 'object' &&
+          !Array.isArray(incoming.chains)
+        ) {
+          const hasChains = Object.keys(incoming.chains).length > 0;
+          this.underlyings[sym] = {
+            ...incoming,
+            underlying: sym,
+            // Discard metadata-only lotSize on SW restart so stale values never linger without chains.
+            lotSize: hasChains && typeof incoming.lotSize === 'number' && incoming.lotSize > 0 ? incoming.lotSize : 0,
+            metrics: incoming.metrics && typeof incoming.metrics === 'object' ? incoming.metrics : {},
+            oiProfile: Array.isArray(incoming.oiProfile) ? incoming.oiProfile : [],
+            availableExpiries: Array.isArray(incoming.availableExpiries) ? incoming.availableExpiries : [],
+            sources: [],
+          };
         }
       }
     }

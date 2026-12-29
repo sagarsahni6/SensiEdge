@@ -40,10 +40,8 @@ export function ChainExplorer() {
     }));
 
     if (windowSize > 0 && list.length > windowSize * 2 + 1) {
-      const atmIdx = Math.max(
-        0,
-        list.findIndex((r) => r.strike >= (chain.atmStrike || spot)),
-      );
+      const foundIdx = list.findIndex((r) => r.strike >= (chain.atmStrike || spot));
+      const atmIdx = foundIdx >= 0 ? foundIdx : list.length - 1;
       list = list.slice(Math.max(0, atmIdx - windowSize), Math.min(list.length, atmIdx + windowSize + 1));
     }
 
@@ -70,6 +68,10 @@ export function ChainExplorer() {
 
   const addLeg = (contract: OptionContract | undefined, side: OptionType, action: ActionSide) => {
     if (!contract) return;
+    if (!(contract.lotSize > 0) || (contract.iv ?? chain.atmIv) == null) {
+      setToast('Contract unavailable (missing lot size or IV; not guessed).');
+      return;
+    }
     const leg: StrategyLeg = {
       id: `${contract.expiry}-${contract.strike}-${side}-${action}-${Date.now()}`,
       underlying: contract.underlying,
@@ -82,7 +84,8 @@ export function ChainExplorer() {
       lotSize: contract.lotSize,
       entryPrice: contract.ltp,
       currentLtp: contract.ltp,
-      iv: contract.iv ?? chain.atmIv ?? 0.14,
+      iv: (contract.iv ?? chain.atmIv) as number,
+      ivSource: contract.iv != null ? 'MARKET' : 'ASSUMED',
       forwardPrice: chain.futurePrice || spot,
       tradingsymbol: contract.tradingsymbol,
       oi: contract.oi,
@@ -95,10 +98,16 @@ export function ChainExplorer() {
   };
 
   const refreshBlocked = () => {
-    chrome.runtime.sendMessage({ type: 'FETCH_BLOCKED_STRIKES' }, (resp) => {
-      if (resp?.ok) setToast('Synced broker blocked strikes.');
-      else setToast(resp?.error ?? 'Could not fetch blocked strikes.');
-    });
+    try {
+      chrome.runtime?.sendMessage?.({ type: 'FETCH_BLOCKED_STRIKES' }, (resp) => {
+        if (chrome.runtime?.lastError) {
+          setToast(chrome.runtime.lastError.message ?? 'Could not reach extension worker.');
+          return;
+        }
+        if (resp?.ok) setToast('Synced broker blocked strikes.');
+        else setToast(resp?.error ?? 'Could not fetch blocked strikes.');
+      });
+    } catch { /* outside extension */ }
   };
 
   return (
@@ -117,18 +126,18 @@ export function ChainExplorer() {
         </div>
 
         <div className="grid-3" style={{ gap: 5 }}>
-          <select value={activeExp} onChange={(e) => setSelectedExp(e.target.value)}>
+          <select aria-label="Option chain expiry" value={activeExp} onChange={(e) => setSelectedExp(e.target.value)}>
             {expiries.map((e) => (
               <option key={e} value={e}>{market.chains[e].expiryLabel ?? e}</option>
             ))}
           </select>
-          <select value={windowSize} onChange={(e) => setWindowSize(Number(e.target.value))}>
+          <select aria-label="Strike window around ATM" value={windowSize} onChange={(e) => setWindowSize(Number(e.target.value))}>
             <option value={8}>ATM ± 8</option>
             <option value={12}>ATM ± 12</option>
             <option value={20}>ATM ± 20</option>
             <option value={0}>All</option>
           </select>
-          <select value={sortBy} onChange={(e) => setSortBy(e.target.value as SortKey)}>
+          <select aria-label="Sort option chain rows" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortKey)}>
             <option value="strike">Sort: Strike</option>
             <option value="ceOi">Sort: Call OI</option>
             <option value="peOi">Sort: Put OI</option>

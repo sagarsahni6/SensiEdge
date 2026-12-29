@@ -194,10 +194,10 @@ export function predictGammaBlast(
 
     const ceGamma =
       ce?.greeks?.gamma ??
-      priceBlack76(fwd, k, tYears, ce?.iv ?? atmIv, pricing.riskFreeRate, 'CE', pricing.dayCountBasis).gamma;
+      priceBlack76(fwd, k, tYears, ce?.iv && ce.iv > 0 ? ce.iv : atmIv, pricing.riskFreeRate, 'CE', pricing.dayCountBasis).gamma;
     const peGamma =
       pe?.greeks?.gamma ??
-      priceBlack76(fwd, k, tYears, pe?.iv ?? atmIv, pricing.riskFreeRate, 'PE', pricing.dayCountBasis).gamma;
+      priceBlack76(fwd, k, tYears, pe?.iv && pe.iv > 0 ? pe.iv : atmIv, pricing.riskFreeRate, 'PE', pricing.dayCountBasis).gamma;
 
     // GEX proxy scaled to INR per 1% spot move
     const callGex = ceOi * ceGamma * spot * spot * 0.01;
@@ -205,7 +205,13 @@ export function predictGammaBlast(
     const netGex = callGex + putGex;
     const totalGammaOi = ceOi * ceGamma + peOi * peGamma;
 
-    gexInputs.push({ strike: k, ceOi, peOi, ceIv: ce?.iv ?? atmIv, peIv: pe?.iv ?? atmIv });
+    gexInputs.push({
+      strike: k,
+      ceOi,
+      peOi,
+      ceIv: ce?.iv && ce.iv > 0 ? ce.iv : atmIv,
+      peIv: pe?.iv && pe.iv > 0 ? pe.iv : atmIv,
+    });
     if (Math.abs(k - spot) / spot <= 0.05) {
       gexByStrike.push({ strike: k, callGex, putGex, netGex, totalGammaOi });
       netGexTotal += netGex;
@@ -214,7 +220,8 @@ export function predictGammaBlast(
       peakGammaOi = totalGammaOi;
       peakGammaStrike = k;
     }
-    if (Math.abs(k - (chain.atmStrike || spot)) <= 100) {
+    const atmRef = chain.atmStrike || spot;
+    if (Math.abs(k - atmRef) / Math.max(1, atmRef) <= 0.01) {
       const rCe = ceOi > 0 ? (ce?.volume ?? 0) / ceOi : 0;
       const rPe = peOi > 0 ? (pe?.volume ?? 0) / peOi : 0;
       atmVolOiRatio = Math.max(atmVolOiRatio, rCe, rPe);
@@ -260,10 +267,13 @@ export function predictGammaBlast(
   }
 
   // Factor 3: Intraday OI Unwinding / Short-Covering Velocity (25%)
+  const sortedSnaps = snapshots
+    .filter((r) => r.underlying.toUpperCase() === market.underlying.toUpperCase() && Number.isFinite(r.ts))
+    .sort((a, b) => a.ts - b.ts);
   const hasSeries =
-    snapshots.length >= 3 &&
-    snapshots[snapshots.length - 1].ts - snapshots[0].ts >= 10 * 60_000 &&
-    nowMs - snapshots[snapshots.length - 1].ts <= 15 * 60_000;
+    sortedSnaps.length >= 3 &&
+    sortedSnaps[sortedSnaps.length - 1].ts - sortedSnaps[0].ts >= 10 * 60_000 &&
+    nowMs - sortedSnaps[sortedSnaps.length - 1].ts <= 15 * 60_000;
   let unwindScore: number | null = null;
   let upSignal = 0;
   let downSignal = 0;
@@ -275,9 +285,9 @@ export function predictGammaBlast(
   let unwindDetail = 'Snapshot only — waiting for 5m/15m series';
 
   if (hasSeries) {
-    const latest = snapshots[snapshots.length - 1];
+    const latest = sortedSnaps[sortedSnaps.length - 1];
     const base15 =
-      [...snapshots].reverse().find((r) => latest.ts - r.ts >= 10 * 60_000) ?? snapshots[0];
+      [...sortedSnaps].reverse().find((r) => latest.ts - r.ts >= 10 * 60_000) ?? sortedSnaps[0];
     if (base15.totalCallOi > 0) {
       ceUnwindPct = ((latest.totalCallOi - base15.totalCallOi) / base15.totalCallOi) * 100;
     }
@@ -288,12 +298,12 @@ export function predictGammaBlast(
       pcrDelta = latest.pcr - base15.pcr;
     }
     // Check IV ticking up from recent session low (gamma bidding)
-    const recentIvs = snapshots.map((r) => r.atmIv).filter((v): v is number => v !== null && v > 0);
+    const recentIvs = sortedSnaps.map((r) => r.atmIv).filter((v): v is number => v !== null && v > 0);
     if (recentIvs.length >= 2 && latest.atmIv !== null) {
       ivDeltaFromLow = latest.atmIv - Math.min(...recentIvs);
     }
     // Intraday range compression vs straddle implied move
-    const recentSpots = snapshots.slice(-15).map((r) => r.spot);
+    const recentSpots = sortedSnaps.slice(-15).map((r) => r.spot);
     const range = Math.max(...recentSpots) - Math.min(...recentSpots);
     if (straddleLtp && straddleLtp > 0) {
       const ratio = range / straddleLtp;
@@ -417,8 +427,20 @@ export function predictGammaBlast(
   suppressionNotes.push('GEX assumes a dealer positioning sign convention; the true dealer book is not observed.');
   suppressionNotes.push('Blast score is a heuristic readiness label, not a probability.');
 
-  // Build auto-linked gamma play
-  const step = strikes.length >= 2 ? strikes[1] - strikes[0] : 50;
+  // Build auto-linked gamma play using strike spacing adjacent to ATM (not deep-OTM strikes[1]-strikes[0])
+  const atmIdx = strikes.indexOf(atmStrike);
+  const pickStrike = (offset: number): number | undefined => {
+    if (atmIdx >= 0 && strikes[atmIdx + offset] !== undefined) return strikes[atmIdx + offset];
+    const localStep =
+      atmIdx >= 0 && strikes[atmIdx + 1] !== undefined
+        ? strikes[atmIdx + 1] - strikes[atmIdx]
+        : atmIdx > 0
+          ? strikes[atmIdx] - strikes[atmIdx - 1]
+          : strikes.length >= 2
+            ? strikes[1] - strikes[0]
+            : 50;
+    return atmStrike + localStep * offset;
+  };
   const pickPlay = (): SuggestedBlastPlay | null => {
     const mkLeg = (k: number, side: 'CE' | 'PE', action: 'BUY' | 'SELL', mult = 1): StrategyLeg | null => {
       const c = side === 'CE' ? chain.calls[k] : chain.puts[k];
@@ -435,7 +457,7 @@ export function predictGammaBlast(
         lotSize: c.lotSize,
         entryPrice: c.ltp,
         currentLtp: c.ltp,
-        iv: c.iv ?? atmIv,
+        iv: c.iv && c.iv > 0 ? c.iv : atmIv,
         forwardPrice: fwd,
         tradingsymbol: c.tradingsymbol,
         oi: c.oi,
@@ -446,12 +468,13 @@ export function predictGammaBlast(
     };
 
     if (direction === 'UP') {
+      const k2 = pickStrike(2);
       const l1 = mkLeg(atmStrike, 'CE', 'BUY');
-      const l2 = mkLeg(atmStrike + step * 2, 'CE', 'SELL');
-      if (l1 && l2) {
+      const l2 = k2 !== undefined ? mkLeg(k2, 'CE', 'SELL') : null;
+      if (l1 && l2 && k2 !== undefined) {
         const a = analyzeStrategy([l1, l2], spot, fwd, market.isIndex, pricing, charges, margin, { nowMs, atmIvOverride: atmIv, skipGreekCurve: true });
         return {
-          name: `Gamma Bull Call ${atmStrike}/${atmStrike + step * 2}C`,
+          name: `Gamma Bull Call ${atmStrike}/${k2}C`,
           family: 'bull_call_spread',
           rationale: `Upside gamma trigger near ${callWallStrike ?? atmStrike}. Defined-risk debit spread controls theta if breakout stalls.`,
           legs: [l1, l2],
@@ -461,12 +484,13 @@ export function predictGammaBlast(
         };
       }
     } else if (direction === 'DOWN') {
+      const k2 = pickStrike(-2);
       const l1 = mkLeg(atmStrike, 'PE', 'BUY');
-      const l2 = mkLeg(atmStrike - step * 2, 'PE', 'SELL');
-      if (l1 && l2) {
+      const l2 = k2 !== undefined ? mkLeg(k2, 'PE', 'SELL') : null;
+      if (l1 && l2 && k2 !== undefined) {
         const a = analyzeStrategy([l1, l2], spot, fwd, market.isIndex, pricing, charges, margin, { nowMs, atmIvOverride: atmIv, skipGreekCurve: true });
         return {
-          name: `Gamma Bear Put ${atmStrike}/${atmStrike - step * 2}P`,
+          name: `Gamma Bear Put ${atmStrike}/${k2}P`,
           family: 'bear_put_spread',
           rationale: `Downside gamma trigger near ${putWallStrike ?? atmStrike}. Defined-risk debit spread captures short-covering drop.`,
           legs: [l1, l2],
@@ -476,12 +500,14 @@ export function predictGammaBlast(
         };
       }
     }
-    const lp = mkLeg(atmStrike - step, 'PE', 'BUY');
-    const lc = mkLeg(atmStrike + step, 'CE', 'BUY');
-    if (lp && lc) {
+    const kp = pickStrike(-1);
+    const kc = pickStrike(1);
+    const lp = kp !== undefined ? mkLeg(kp, 'PE', 'BUY') : null;
+    const lc = kc !== undefined ? mkLeg(kc, 'CE', 'BUY') : null;
+    if (lp && lc && kp !== undefined && kc !== undefined) {
       const a = analyzeStrategy([lp, lc], spot, fwd, market.isIndex, pricing, charges, margin, { nowMs, atmIvOverride: atmIv, skipGreekCurve: true });
       return {
-        name: `Coil Long Strangle ${atmStrike - step}P/${atmStrike + step}C`,
+        name: `Coil Long Strangle ${kp}P/${kc}C`,
         family: 'long_strangle',
         rationale: `Two-sided gamma coil (Score ${blastScore}/100). Long OTM strangle captures explosive break either direction.`,
         legs: [lp, lc],

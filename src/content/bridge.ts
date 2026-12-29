@@ -1,6 +1,6 @@
 import type { MainTapPostMessage, RuntimeResponse } from '../types/messages';
-import { createMetacacheIndex, normalizeTapMessage } from './parsers/api-normalizer';
-import { detectPageKind, extractSymbolFromUrl } from './parsers/utils';
+import { createMetacacheIndex, normalizeTapMessageDetailed } from './parsers/api-normalizer';
+import { detectPageKind, extractSymbolFromUrl, parseSpotHeader } from './parsers/utils';
 import { parseCurrentPageDom } from './page-router';
 
 /**
@@ -17,6 +17,7 @@ import { parseCurrentPageDom } from './page-router';
   win[FLAG] = true;
 
   let tapNonce: string | null = null;
+  let lastHandshakeReqAt = 0;
   let lastUrl = window.location.href;
   let domTimer: number | null = null;
   const metaIndex = createMetacacheIndex();
@@ -24,9 +25,15 @@ import { parseCurrentPageDom } from './page-router';
     string,
     (resp: { ok: boolean; error?: string; url?: string; margin?: { total: number; span: number; exposure: number; hedgeBenefit: number } }) => void
   >();
+  const pendingScanIngests = new Map<
+    string,
+    (res: { ok: boolean; error?: string; chainCount?: number; contractCount?: number }) => void
+  >();
+  const scanPayloadSeen = new Set<string>();
+  const scanGraceTimers = new Map<string, number>();
 
   function getActiveSymbol(): string {
-    return extractSymbolFromUrl(window.location.href) ?? '';
+    return extractSymbolFromUrl(window.location.href) || parseSpotHeader(document).underlying || '';
   }
   const commandTimes: number[] = [];
   function commandRateOk(): boolean {
@@ -37,16 +44,30 @@ import { parseCurrentPageDom } from './page-router';
     return true;
   }
 
-  function safeSend(msg: unknown): void {
+  function safeSend(msg: unknown, onAck?: (ack: { ok: boolean; error?: string }) => void): void {
     try {
-      chrome.runtime.sendMessage(msg, () => {
-        void chrome.runtime.lastError;
+      chrome.runtime.sendMessage(msg, (resp: RuntimeResponse | undefined) => {
+        const err = chrome.runtime.lastError;
+        if (onAck) {
+          if (err) onAck({ ok: false, error: err.message ?? 'Extension messaging error.' });
+          else if (!resp || !resp.ok) {
+            onAck({ ok: false, error: resp && 'error' in resp ? resp.error : 'INGEST rejected by service worker.' });
+          } else {
+            onAck({ ok: true });
+          }
+        }
       });
-    } catch {
-      // Extension context may be invalidated during dev reload
+    } catch (err) {
+      if (onAck) onAck({ ok: false, error: String(err instanceof Error ? err.message : err) });
     }
   }
 
+  function requestHandshake(): void {
+    const now = Date.now();
+    if (now - lastHandshakeReqAt < 500) return;
+    lastHandshakeReqAt = now;
+    window.postMessage({ source: 'sensiedge-bridge', command: 'handshake-request' }, window.location.origin);
+  }
   // Handshake with MAIN-world tap
   window.addEventListener('sensiedge:tap-ready', (ev: Event) => {
     const custom = ev as CustomEvent<{ nonce?: string }>;
@@ -54,7 +75,7 @@ import { parseCurrentPageDom } from './page-router';
       tapNonce = custom.detail.nonce;
     }
   });
-  window.postMessage({ source: 'sensiedge-bridge', command: 'handshake-request' }, window.location.origin);
+  requestHandshake();
 
   // Receive passive API/WS payloads & active-fetch replies
   window.addEventListener('message', (ev: MessageEvent) => {
@@ -81,11 +102,14 @@ import { parseCurrentPageDom } from './page-router';
     }
 
     if (data.source !== 'sensiedge-tap') return;
-    if (tapNonce && data.nonce !== tapNonce) return;
-    if (!tapNonce && data.nonce) tapNonce = data.nonce;
+    if (!tapNonce) {
+      requestHandshake();
+      return;
+    }
+    if (data.nonce !== tapNonce) return;
 
     const page = detectPageKind(window.location.href, document);
-    const normalized = normalizeTapMessage(
+    const { event: normalized, reason } = normalizeTapMessageDetailed(
       data.kind,
       data.url,
       data.payload,
@@ -96,10 +120,40 @@ import { parseCurrentPageDom } from './page-router';
       data.ts || Date.now(),
       getActiveSymbol(),
     );
-    if (normalized) {
-      if (data.brokerId) normalized.brokerId = data.brokerId;
-      safeSend(normalized);
+    const scanFinish = data.requestId ? pendingScanIngests.get(data.requestId) : undefined;
+    if (scanFinish && data.requestId) {
+      scanPayloadSeen.add(data.requestId);
+      const grace = scanGraceTimers.get(data.requestId);
+      if (grace !== undefined) {
+        window.clearTimeout(grace);
+        scanGraceTimers.delete(data.requestId);
+      }
     }
+    if (!normalized) {
+      if (scanFinish) scanFinish({ ok: false, error: reason ?? `${data.kind} produced no usable chain.` });
+      return;
+    }
+    if (data.brokerId) normalized.brokerId = data.brokerId;
+    // Do not ship unused 20k-item metacache arrays over IPC; metaIndex lives in bridge.ts.
+    if (normalized.metas) delete normalized.metas;
+    if (scanFinish) {
+      const chains = normalized.chains ?? (normalized.chain ? { [normalized.chain.expiry]: normalized.chain } : {});
+      const chainList = Object.values(chains);
+      const contractCount = chainList.reduce(
+        (sum, ch) => sum + Object.keys(ch.calls).length + Object.keys(ch.puts).length,
+        0,
+      );
+      if (chainList.length === 0 || contractCount === 0) {
+        scanFinish({ ok: false, error: reason ?? `${normalized.underlying}: 0 option contracts normalized.` });
+        return;
+      }
+      safeSend(normalized, (ack) => {
+        if (ack.ok) scanFinish({ ok: true, chainCount: chainList.length, contractCount });
+        else scanFinish({ ok: false, error: ack.error ?? 'INGEST rejected by service worker.' });
+      });
+      return;
+    }
+    safeSend(normalized);
   });
 
   function runDomSnapshot(): void {
@@ -119,8 +173,16 @@ import { parseCurrentPageDom } from './page-router';
 
   // Initial immediate snapshot + delayed pass once React hydrates
   runDomSnapshot();
-  window.setTimeout(runDomSnapshot, 1800);
-  window.setInterval(() => {
+  window.setTimeout(() => {
+    if (!chrome.runtime?.id) return;
+    runDomSnapshot();
+  }, 1800);
+  const pollTimer = window.setInterval(() => {
+    if (!chrome.runtime?.id) {
+      window.clearInterval(pollTimer);
+      obs.disconnect();
+      return;
+    }
     if (document.hidden) return; // pool/background tabs rely on API/WS; avoid DOM poll flood
     if (window.location.href !== lastUrl) {
       lastUrl = window.location.href;
@@ -242,14 +304,48 @@ import { parseCurrentPageDom } from './page-router';
           return false;
         }
         const requestId = `scn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const timeout = window.setTimeout(() => {
-          pendingActiveFetches.delete(requestId);
-          sendResponse({ ok: false, error: `Scan timed out for ${msg.underlying}.` } satisfies RuntimeResponse);
-        }, 12000);
-        pendingActiveFetches.set(requestId, (resp) => {
+        let settled = false;
+        const finishScan = (res: { ok: boolean; error?: string; chainCount?: number; contractCount?: number }) => {
+          if (settled) return;
+          settled = true;
           window.clearTimeout(timeout);
-          if (resp.ok) sendResponse({ ok: true, fetched: true } satisfies RuntimeResponse);
-          else sendResponse({ ok: false, error: resp.error ?? 'Scan failed' } satisfies RuntimeResponse);
+          const grace = scanGraceTimers.get(requestId);
+          if (grace !== undefined) {
+            window.clearTimeout(grace);
+            scanGraceTimers.delete(requestId);
+          }
+          pendingActiveFetches.delete(requestId);
+          pendingScanIngests.delete(requestId);
+          scanPayloadSeen.delete(requestId);
+          if (res.ok) {
+            sendResponse({
+              ok: true,
+              fetched: true,
+              chainCount: res.chainCount,
+              contractCount: res.contractCount,
+            } satisfies RuntimeResponse);
+          } else {
+            sendResponse({ ok: false, error: res.error ?? 'Scan failed' } satisfies RuntimeResponse);
+          }
+        };
+        const timeout = window.setTimeout(() => {
+          finishScan({ ok: false, error: `Scan timed out awaiting ingested chain for ${msg.underlying}.` });
+        }, 16000);
+        pendingScanIngests.set(requestId, finishScan);
+        pendingActiveFetches.set(requestId, (resp) => {
+          if (!resp.ok) {
+            finishScan({ ok: false, error: resp.error ?? 'Scan fetch failed' });
+            return;
+          }
+          // Wait briefly for the emitted live_derivative_prices message to be normalized and acked by SW.
+          if (!scanPayloadSeen.has(requestId)) {
+            const grace = window.setTimeout(() => {
+              if (!scanPayloadSeen.has(requestId)) {
+                finishScan({ ok: false, error: `${msg.underlying}: fetch returned 200 but tap emitted no live_derivative_prices payload.` });
+              }
+            }, 2000);
+            scanGraceTimers.set(requestId, grace);
+          }
         });
         window.postMessage(
           { source: 'sensiedge-bridge', nonce: tapNonce, command: 'scan-symbol', requestId, underlying: msg.underlying },

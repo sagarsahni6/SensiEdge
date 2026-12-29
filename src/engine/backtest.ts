@@ -1,5 +1,37 @@
 import type { ChargesConfig, StrategyLeg } from '../types/strategy';
 import { calculateStrategyCharges } from './charges';
+import { isValidCalendarExpiry } from './security-validation';
+
+/** Parse one RFC 4180 CSV line (handles quoted commas and escaped quotes). */
+export function parseCsvLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
 
 /**
  * Historical CSV import + backtest (Tier 3 #15).
@@ -23,7 +55,7 @@ export function parseHistoryCsv(text: string): { rows: HistoryRow[]; errors: str
   const rows: HistoryRow[] = [];
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length < 2) return { rows, errors: ['CSV needs a header plus at least one data row.'] };
-  const header = lines[0].toLowerCase().split(',').map((h) => h.trim());
+  const header = parseCsvLine(lines[0]).map((h) => h.toLowerCase());
   const required = ['date', 'symbol', 'spot', 'atm_iv_pct', 'straddle'];
   for (const col of required) {
     if (!header.includes(col)) errors.push(`Missing column: ${col}`);
@@ -32,7 +64,7 @@ export function parseHistoryCsv(text: string): { rows: HistoryRow[]; errors: str
   const idx = Object.fromEntries(required.map((c) => [c, header.indexOf(c)]));
   const seen = new Set<string>();
   lines.slice(1).forEach((line, i) => {
-    const parts = line.split(',').map((p) => p.trim());
+    const parts = parseCsvLine(line);
     const rowNo = i + 2;
     if (parts.length !== header.length) {
       errors.push(`Row ${rowNo}: expected ${header.length} fields, got ${parts.length}.`);
@@ -43,7 +75,7 @@ export function parseHistoryCsv(text: string): { rows: HistoryRow[]; errors: str
     const spot = Number(parts[idx.spot]);
     const atmIvPct = Number(parts[idx.atm_iv_pct]);
     const straddle = Number(parts[idx.straddle]);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
+    if (!isValidCalendarExpiry(date)) {
       errors.push(`Row ${rowNo}: bad date "${date}" (want YYYY-MM-DD).`);
       return;
     }
@@ -119,13 +151,27 @@ export function backtestHistory(
         const intrinsic = Math.max(0, move - premium * 0.5);
         grossPerUnit = credit - Math.min(intrinsic, wingWidth);
       }
-      const legs: StrategyLeg[] = [0, 1, 2, 3].map((n) => ({
-        id: `bt-${n}`, underlying: entry.symbol, expiry: exit.date,
-        strike: entry.spot, optionType: n % 2 === 0 ? 'CE' : 'PE',
-        action: n % 2 === 0 ? 'SELL' : 'BUY', lots: 1, lotSize,
-        entryPrice: premium / 4, currentLtp: premium / 4, iv: entry.atmIvPct / 100,
-        forwardPrice: entry.spot,
-      }));
+      const legs: StrategyLeg[] =
+        family === 'long_straddle'
+          ? [0, 1].map((n) => ({
+              id: `bt-${n}`, underlying: entry.symbol, expiry: exit.date,
+              strike: entry.spot, optionType: n === 0 ? 'CE' : 'PE',
+              action: 'BUY', lots: 1, lotSize,
+              entryPrice: premium / 2, currentLtp: premium / 2, iv: entry.atmIvPct / 100,
+              forwardPrice: entry.spot,
+            }))
+          : [
+              { strike: entry.spot + premium * 0.25, optionType: 'CE' as const, action: 'SELL' as const },
+              { strike: entry.spot + premium * 1.45, optionType: 'CE' as const, action: 'BUY' as const },
+              { strike: entry.spot - premium * 0.25, optionType: 'PE' as const, action: 'SELL' as const },
+              { strike: entry.spot - premium * 1.45, optionType: 'PE' as const, action: 'BUY' as const },
+            ].map((spec, n) => ({
+              id: `bt-${n}`, underlying: entry.symbol, expiry: exit.date,
+              strike: spec.strike, optionType: spec.optionType,
+              action: spec.action, lots: 1, lotSize,
+              entryPrice: premium / 4, currentLtp: premium / 4, iv: entry.atmIvPct / 100,
+              forwardPrice: entry.spot,
+            }));
       const charges = calculateStrategyCharges(legs, chargesCfg).total;
       const slippage = (premium * lotSize * slippagePctOfPremium) / 100;
       pnls.push({ date: exit.date, pnl: Math.round(grossPerUnit * lotSize - charges - slippage) });

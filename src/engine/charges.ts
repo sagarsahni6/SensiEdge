@@ -58,6 +58,8 @@ export function calculateStrategyCharges(
   let sellEntry = 0;
   let buyExit = 0;
   let sellExit = 0;
+  let exerciseIntrinsic = 0;
+  let exerciseOrderCount = 0;
 
   legs.forEach((leg, i) => {
     const qty = leg.lots * leg.lotSize;
@@ -67,7 +69,19 @@ export function calculateStrategyCharges(
 
     if (leg.action === 'BUY') {
       buyEntry += entryTurn;
-      sellExit += exitTurn; // closing a long is a sell
+      const intrinsic =
+        cfg.includeExerciseStt && spotRef && spotRef > 0
+          ? leg.optionType === 'CE'
+            ? Math.max(0, spotRef - leg.strike)
+            : Math.max(0, leg.strike - spotRef)
+          : 0;
+      if (intrinsic > 0) {
+        // Exercised ITM long legs incur exercise STT on intrinsic instead of sell-side exit STT/brokerage.
+        exerciseIntrinsic += intrinsic * qty;
+        exerciseOrderCount += 1;
+      } else {
+        sellExit += exitTurn; // closing a long is a sell
+      }
     } else {
       sellEntry += entryTurn;
       buyExit += exitTurn; // closing a short is a buy
@@ -79,19 +93,9 @@ export function calculateStrategyCharges(
   const orderCount = new Set(
     legs.map((l) => `${l.underlying}|${l.expiry}|${l.strike}|${l.optionType}|${l.action}`),
   ).size;
-  // Exercise STT estimate: intrinsic value of long legs ITM at current spot
-  // (exact amount depends on settlement spot; this wires the toggle to a
-  // real, labelled estimate instead of dead wiring).
-  let exerciseIntrinsic = 0;
-  if (cfg.includeExerciseStt && spotRef && spotRef > 0) {
-    for (const leg of legs) {
-      if (leg.action !== 'BUY') continue;
-      const intrinsic = leg.optionType === 'CE' ? Math.max(0, spotRef - leg.strike) : Math.max(0, leg.strike - spotRef);
-      exerciseIntrinsic += intrinsic * leg.lots * leg.lotSize;
-    }
-  }
+  const exitOrderCount = Math.max(0, orderCount - exerciseOrderCount);
   const entry = computeSideCharges(buyEntry, sellEntry, orderCount, cfg);
-  const exit = computeSideCharges(buyExit, sellExit, orderCount, cfg, exerciseIntrinsic);
+  const exit = computeSideCharges(buyExit, sellExit, exitOrderCount, cfg, exerciseIntrinsic);
 
   const roundTripTotal = entry.total + exit.total;
   const active = cfg.includeRoundTrip

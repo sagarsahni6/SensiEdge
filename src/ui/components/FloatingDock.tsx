@@ -7,7 +7,7 @@ import { liveStatus } from '../../engine/realtime';
 import { builderGate, openInSensibullBuilder } from '../../exports/builder-bridge';
 import { autoOpenSummary, ensurePages } from '../auto-open-client';
 import { pauseScanner, resumeScanner } from '../scanner-client';
-import { configuredSymbols } from '../utils/opportunities';
+import { configuredSymbols, rerankOpportunities } from '../utils/opportunities';
 
 /**
  * Floating action dock (side panel + dashboard), integrated with the
@@ -30,6 +30,7 @@ export function FloatingDock() {
   const setToast = useAppStore((s) => s.setToast);
   const scannerStatus = useAppStore((s) => s.scannerStatus);
   const opportunities = useAppStore((s) => s.opportunities);
+  const weights = useAppStore((s) => s.filters.weights);
   const selectedOpportunityId = useAppStore((s) => s.selectedOpportunityId);
   const autoOpenStatus = useAppStore((s) => s.autoOpenStatus);
   const market = getActiveMarket(hub);
@@ -39,7 +40,8 @@ export function FloatingDock() {
     return () => window.clearInterval(id);
   }, []);
   const live = liveStatus(market, nowMs, settings.profit.freshnessMaxAgeSec);
-  const selected = opportunities.find((o) => o.id === selectedOpportunityId) ?? opportunities[0] ?? null;
+  const ranked = rerankOpportunities(opportunities, weights);
+  const selected = ranked.find((o) => o.id === selectedOpportunityId) ?? ranked[0] ?? null;
   const gate = builderGate({
     hasSelection: Boolean(selected),
     dataUpdatedAt: selected?.dataUpdatedAt,

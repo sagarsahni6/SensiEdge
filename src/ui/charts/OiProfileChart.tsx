@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
+import { echarts } from './echarts-setup';
 import type { OiProfilePoint } from '../../types/market';
 
 interface OiProfileChartProps {
@@ -29,6 +29,7 @@ export function OiProfileChart({ data, spot, mode = 'oi', height = 220 }: OiProf
   useEffect(() => {
     const chart = instRef.current;
     if (!chart || data.length === 0) return;
+    chart.resize();
 
     // Focus around ATM ± 15 strikes if huge list
     let slice = [...data].sort((a, b) => a.strike - b.strike);
@@ -56,6 +57,7 @@ export function OiProfileChart({ data, spot, mode = 'oi', height = 220 }: OiProf
         grid: { left: 48, right: 12, top: 26, bottom: 28 },
         tooltip: {
           trigger: 'axis',
+          renderMode: 'richText',
           backgroundColor: '#fff',
           borderColor: '#cbd5e1',
           textStyle: { color: '#0f172a', fontSize: 11 },
@@ -86,17 +88,22 @@ export function OiProfileChart({ data, spot, mode = 'oi', height = 220 }: OiProf
     );
   }, [data, spot, mode ]);
 
-  if (data.length === 0) {
-    return (
-      <div role="img" aria-label={`Open interest ${mode === 'oi' ? 'profile' : 'change'} by strike at spot ${Math.round(spot)}` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
-        No chart data yet.
-      </div>
-    );
-  }
+  const hasData = data.length > 0;
+  const ariaLabel = `Open interest ${mode === 'oi' ? 'profile' : 'change'} by strike at spot ${Math.round(spot)}`;
   return (
     <div>
-      <div ref={ref} role="img" aria-label={`Open interest ${mode === 'oi' ? 'profile' : 'change'} by strike at spot ${Math.round(spot)}`} style={{ width: '100%', height }} />
-      <div className="dim" style={{ fontSize: 9.5 }}>{`Open interest ${mode === 'oi' ? 'profile' : 'change'} by strike at spot ${Math.round(spot)}`}</div>
+      {!hasData && (
+        <div role="img" aria-label={`${ariaLabel} — no data yet`} className="empty-state" style={{ height, fontSize: 11 }}>
+          No chart data yet.
+        </div>
+      )}
+      <div
+        ref={ref}
+        role="img"
+        aria-label={ariaLabel}
+        style={{ width: '100%', height, display: hasData ? 'block' : 'none' }}
+      />
+      {hasData && <div className="dim" style={{ fontSize: 9.5 }}>{ariaLabel}</div>}
     </div>
   );
 }

@@ -112,20 +112,20 @@ export function localKnowledgeSearch(
   docs: Array<{ id: string; title: string; text: string; source: KnowledgeHit['source'] }>,
   limit = 8,
 ): KnowledgeHit[] {
-  const terms = query.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 2);
+  const terms = [...new Set(query.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 2))];
   if (terms.length === 0) return [];
   return docs
     .map((doc) => {
-      const hay = `${doc.title} ${doc.text}`.toLowerCase();
+      const titleLower = doc.title.toLowerCase();
+      const textLower = doc.text.toLowerCase();
+      const hay = `${titleLower} ${textLower}`;
       let score = 0;
       for (const term of terms) {
-        if (doc.title.toLowerCase().includes(term)) score += 3;
+        if (titleLower.includes(term)) score += 3;
         score += hay.split(term).length - 1;
       }
-      const first = Math.max(0, Math.min(...terms.map((t) => {
-        const i = hay.indexOf(t);
-        return i < 0 ? 0 : i;
-      })));
+      const bodyMatches = terms.map((t) => textLower.indexOf(t)).filter((i) => i >= 0);
+      const first = bodyMatches.length > 0 ? Math.min(...bodyMatches) : 0;
       return {
         id: doc.id,
         title: doc.title,

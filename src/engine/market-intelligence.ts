@@ -268,7 +268,9 @@ export function classifyMarketRegime(
   expiryHint?: string | null,
 ): MarketRegimeReport {
   const bias = analyzeMarketBias(market, expiryHint);
-  const rows = snapshots.filter((r) => r.spot > 0).sort((a, b) => a.ts - b.ts);
+  const rows = snapshots
+    .filter((r) => r.underlying.toUpperCase() === market.underlying.toUpperCase() && r.spot > 0 && Number.isFinite(r.ts))
+    .sort((a, b) => a.ts - b.ts);
   let trendPct: number | null = market.spotChangePct?.value ?? null;
   let ivChangePts: number | null = null;
   if (rows.length >= 4) {

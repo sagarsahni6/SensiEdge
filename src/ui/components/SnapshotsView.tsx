@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { Trash2, RefreshCw } from 'lucide-react';
 import { getActiveMarket, useAppStore } from '../../store/useAppStore';
 import { IntradayTrendChart } from '../charts/IntradayTrendChart';
@@ -13,21 +13,29 @@ export function SnapshotsView() {
 
   const market = getActiveMarket(hub);
   const symbol = market?.underlying;
+  const symbolRef = useRef<string | undefined>(symbol);
+  symbolRef.current = symbol;
 
-  const refresh = () => {
+  const refresh = useCallback(() => {
     if (!symbol) return;
-    chrome.runtime.sendMessage({ type: 'GET_SNAPSHOTS', underlying: symbol, limit: 300 }, (r1) => {
-      chrome.runtime.sendMessage({ type: 'GET_DELTAS', underlying: symbol }, (r2) => {
-        if (r1?.ok && r2?.ok) {
-          setSnapshotsData(r1.snapshots ?? [], r2.deltas ?? []);
-        }
+    const reqSym = symbol;
+    try {
+      chrome.runtime.sendMessage({ type: 'GET_SNAPSHOTS', underlying: reqSym, limit: 300 }, (r1) => {
+        if (chrome.runtime.lastError || symbolRef.current !== reqSym) return;
+        chrome.runtime.sendMessage({ type: 'GET_DELTAS', underlying: reqSym }, (r2) => {
+          if (chrome.runtime.lastError || symbolRef.current !== reqSym) return;
+          if (r1?.ok && r2?.ok) {
+            setSnapshotsData(r1.snapshots ?? [], r2.deltas ?? []);
+          }
+        });
       });
-    });
-  };
+    } catch { /* outside extension */ }
+  }, [symbol, setSnapshotsData]);
 
   useEffect(() => {
+    setSnapshotsData([], []);
     refresh();
-  }, [symbol]);
+  }, [symbol, refresh, setSnapshotsData]);
 
   const handleClear = () => {
     if (!symbol) return;

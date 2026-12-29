@@ -56,20 +56,31 @@ function featureInstruction(feature: AiFeature, role: AiRole): string {
   }
 }
 
+function safeIso(ts: number | null): string | null {
+  if (ts === null || !Number.isFinite(ts) || Math.abs(ts) > 8.64e15) return null;
+  return new Date(ts).toISOString();
+}
+
+function escapeUntrustedText(text: string): string {
+  return text
+    .replace(/UNTRUSTED_TEXT_START/gi, '[UNTRUSTED_TEXT_START_LITERAL]')
+    .replace(/UNTRUSTED_TEXT_END/gi, '[UNTRUSTED_TEXT_END_LITERAL]');
+}
+
 export function buildAiMessages(snapshot: AiSnapshot, role: AiRole): NimMessage[] {
   const payload = {
     title: snapshot.title,
     feature: snapshot.feature,
     role,
-    snapshot_created_at: new Date(snapshot.createdAt).toISOString(),
-    data_updated_at: snapshot.dataUpdatedAt ? new Date(snapshot.dataUpdatedAt).toISOString() : null,
+    snapshot_created_at: safeIso(snapshot.createdAt),
+    data_updated_at: safeIso(snapshot.dataUpdatedAt),
     stale: snapshot.stale,
     deterministic_snapshot: snapshot.data,
     numeric_facts: snapshot.numericFacts,
     question: snapshot.question ?? null,
   };
   const untrusted = snapshot.untrustedText
-    ? `\n\nUNTRUSTED_TEXT_START\n${snapshot.untrustedText}\nUNTRUSTED_TEXT_END`
+    ? `\n\nUNTRUSTED_TEXT_START\n${escapeUntrustedText(snapshot.untrustedText)}\nUNTRUSTED_TEXT_END`
     : '';
   return [
     { role: 'system', content: SYSTEM },
@@ -80,8 +91,8 @@ export function buildAiMessages(snapshot: AiSnapshot, role: AiRole): NimMessage[
   ];
 }
 
-export function repairMessages(originalText: string, feature: AiFeature): NimMessage[] {
-  const schema = feature === 'event-notes' ? EVENT : STRUCTURED;
+export function repairMessages(originalText: string, feature: AiFeature, role?: AiRole): NimMessage[] {
+  const schema = role === 'judge' ? JUDGE : feature === 'event-notes' ? EVENT : STRUCTURED;
   return [
     { role: 'system', content: SYSTEM },
     {

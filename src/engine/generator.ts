@@ -10,6 +10,7 @@ import {
   type StrategyFamilyId,
 } from '../types/strategy';
 import { analyzeMarketBias } from './bias';
+import { computeYearsToExpiry } from './dte';
 import { analyzeStrategy } from './payoff';
 import { enumerateCandidates, STRATEGY_FAMILIES, type CandidateBlueprint } from './templates';
 import { buildExpiryVolSmile, type ExpiryVolSmile } from './vol-surface';
@@ -144,6 +145,8 @@ function validateCandidate(
   primaryExpiry: string,
   secondaryExpiry: string | null,
   forwardRef: number,
+  nowMs: number,
+  pricing: PricingConfig,
 ): string | null {
   if (cand.legs.length === 0) return 'no legs';
   const underlyings = new Set(cand.legs.map((l) => l.underlying.toUpperCase()));
@@ -157,13 +160,17 @@ function validateCandidate(
     if (!Number.isFinite(leg.entryPrice) || leg.entryPrice < 0) return 'invalid entry price';
     if (leg.expiry !== primaryExpiry && leg.expiry !== secondaryExpiry) return 'expiry mismatch';
     if (leg.bid != null && leg.ask != null && leg.ask < leg.bid) return 'crossed quote';
-    if (forwardRef > 0) {
-      const tol = Math.max(2, forwardRef * 0.005);
+    const legFwd = leg.forwardPrice > 0 ? leg.forwardPrice : forwardRef;
+    if (legFwd > 0) {
+      const tLeg = Math.max(0, computeYearsToExpiry(leg.expiry, nowMs, pricing.dayCountBasis));
+      const disc = Math.exp(-pricing.riskFreeRate * tLeg);
+      const tol = Math.max(2, legFwd * 0.005);
       const intrinsic =
-        leg.optionType === 'CE'
-          ? Math.max(0, forwardRef - leg.strike)
-          : Math.max(0, leg.strike - forwardRef);
-      const upper = leg.optionType === 'CE' ? forwardRef : leg.strike;
+        disc *
+        (leg.optionType === 'CE'
+          ? Math.max(0, legFwd - leg.strike)
+          : Math.max(0, leg.strike - legFwd));
+      const upper = disc * (leg.optionType === 'CE' ? legFwd : leg.strike);
       if (leg.entryPrice < intrinsic - tol) return 'price below intrinsic (arbitrage/stale)';
       if (leg.entryPrice > upper + tol) return 'price above no-arbitrage bound';
     }
@@ -215,6 +222,9 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       ? filters.secondaryExpiry
       : sortedExpiries.find((e) => e > primaryExp) ?? null;
   const secondary = secondaryExp ? market.chains[secondaryExp] : null;
+  const secondaryGate = secondaryExp
+    ? assessFreshness(market, nowMs, filters.freshnessMaxAgeSec ?? 30, secondaryExp)
+    : null;
   const spotRef = market.spotPrice?.value ?? primary.futurePrice;
   const fwdRef = primary.futurePrice > 0 ? primary.futurePrice : spotRef;
   const regime = classifyMarketRegime(market, [], primaryExp);
@@ -274,11 +284,27 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       filteredOutCount += 1;
       continue;
     }
-    const invalid = validateCandidate(cand, market, primaryExp, secondaryExp, fwdRef);
+    const invalid = validateCandidate(cand, market, primaryExp, secondaryExp, fwdRef, nowMs, pricing);
     if (invalid) {
       invalidCount += 1;
       continue;
     }
+
+    const usesSecondary = Boolean(secondaryExp && cand.legs.some((l) => l.expiry === secondaryExp));
+    const candStale = stale || Boolean(usesSecondary && secondaryGate && !secondaryGate.ok);
+    const candStaleReason = candStale
+      ? [
+          ...(stale && staleReason ? [staleReason] : []),
+          ...(usesSecondary && secondaryGate && !secondaryGate.ok ? secondaryGate.reasons : []),
+        ].join(' ') || undefined
+      : undefined;
+    const candUpdatedAt = (() => {
+      const tsPrimary = primary.updatedAt > 0 ? primary.updatedAt : undefined;
+      if (usesSecondary && secondary && secondary.updatedAt > 0) {
+        return tsPrimary !== undefined ? Math.min(tsPrimary, secondary.updatedAt) : secondary.updatedAt;
+      }
+      return tsPrimary;
+    })();
 
     const analytics = analyzeStrategy(cand.legs, spotRef, fwdRef, market.isIndex, pricing, charges, margin, {
       nowMs,
@@ -288,8 +314,8 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       smilesByExpiry,
       curvePoints: 100,
       skipGreekCurve: true,
-      dataUpdatedAt: primary.updatedAt > 0 ? primary.updatedAt : undefined,
-      stale,
+      dataUpdatedAt: candUpdatedAt,
+      stale: candStale,
     });
 
     if (filters.maxLossCap !== null) {
@@ -330,7 +356,7 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       ...(cand.labels ?? []),
       ...(analytics.isUnlimitedLoss ? ['Undefined (unlimited) max loss'] : []),
       ...(analytics.isUnlimitedProfit ? ['Unbounded max profit'] : []),
-      ...(stale ? ['Stale data — excluded from winner categories'] : []),
+      ...(candStale ? ['Stale data — excluded from winner categories'] : []),
       ...(analytics.quoteQuality === 'LTP_ONLY' ? ['Liquidity unverified (no bid/ask)'] : []),
       ...(analytics.ivSource === 'ASSUMED' ? ['Assumed IV'] : []),
     ];
@@ -350,9 +376,9 @@ export function generateRankedStrategies(req: GenerationRequest): GenerationResu
       underlying: market.underlying,
       expiry: primaryExp,
       regimeLabel: regime.label,
-      dataUpdatedAt: primary.updatedAt > 0 ? primary.updatedAt : undefined,
-      stale,
-      staleReason,
+      dataUpdatedAt: candUpdatedAt,
+      stale: candStale,
+      staleReason: candStaleReason,
       labels,
       regimeFitScore: regime.fitForFamily(cand.family, cand.category),
       historicalAccuracyScore: req.historicalAccuracyByFamily?.[cand.family] ?? null,

@@ -20,7 +20,8 @@ export function AiDashboardCard() {
   const addAiReview = useAppStore((s) => s.addAiReview);
   const [question, setQuestion] = useState('');
   const [notes, setNotes] = useState('');
-  const lastAutoBriefRef = useRef(0);
+  const [notesError, setNotesError] = useState('');
+  const inFlightRef = useRef<Set<string>>(new Set());
   const autoReviewedRef = useRef<Set<string>>(new Set());
 
   const configuredCount = watchlist.indices.length + watchlist.stocks.length;
@@ -36,38 +37,52 @@ export function AiDashboardCard() {
 
   // Auto-brief: off by default, interval + snapshot-hash dedupe + budgets in SW.
   useEffect(() => {
-    if (!ai.enabled || !ai.autoBriefEnabled || opportunities.length === 0) return;
+    if (!ai.enabled || !ai.features.marketBrief || !ai.autoBriefEnabled || opportunities.length === 0) return;
     const now = Date.now();
-    if (now - lastAutoBriefRef.current < ai.autoBriefIntervalMin * 60_000) return;
+    const state = useAppStore.getState();
+    if (now - state.lastAutoBriefAt < ai.autoBriefIntervalMin * 60_000) return;
     const snapshot = briefSnapshot();
     const hash = snapshotHash(snapshot);
     const key = `auto-brief:${hash}`;
-    if (useAppStore.getState().aiResults['market-brief']?.snapshotHash === hash) return;
-    lastAutoBriefRef.current = now;
-    void runAi({ settings: ai, snapshot, requestId: key }).then((outcome) => {
-      if (outcome.result) setAiResult('market-brief', outcome.result);
-    });
+    if (inFlightRef.current.has(key)) return;
+    if (state.aiResults['market-brief']?.snapshotHash === hash) return;
+    inFlightRef.current.add(key);
+    void runAi({ settings: ai, snapshot, requestId: key })
+      .then((outcome) => {
+        if (outcome.result) {
+          useAppStore.getState().setLastAutoBriefAt(Date.now());
+          setAiResult('market-brief', outcome.result);
+        }
+      })
+      .finally(() => {
+        inFlightRef.current.delete(key);
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ai.enabled, ai.autoBriefEnabled, ai.autoBriefIntervalMin, opportunities]);
+  }, [ai.enabled, ai.features.marketBrief, ai.autoBriefEnabled, ai.autoBriefIntervalMin, opportunities]);
 
   // Auto-review top 5: off by default, hash-deduped, budget-capped in SW.
   useEffect(() => {
-    if (!ai.enabled || !ai.autoReviewTop5 || opportunities.length === 0) return;
+    if (!ai.enabled || !ai.features.strategyReview || !ai.autoReviewTop5 || opportunities.length === 0) return;
     for (const row of opportunities.slice(0, 5)) {
       const snapshot = strategySnapshot(row, 'multi-agent-review');
       const hash = snapshotHash(snapshot);
-      if (autoReviewedRef.current.has(hash)) continue;
+      if (autoReviewedRef.current.has(hash) || inFlightRef.current.has(hash)) continue;
       if (useAppStore.getState().aiReviews.some((r) => r.snapshotHash === hash)) continue;
-      autoReviewedRef.current.add(hash);
-      void runAi({ settings: ai, snapshot }).then((outcome) => {
-        if (!outcome.result) return;
-        setAiResult(`ai-review:${row.id}`, outcome.result);
-        const record = reviewRecordFromResult(row, outcome.result);
-        if (record) addAiReview(record);
-      });
+      inFlightRef.current.add(hash);
+      void runAi({ settings: ai, snapshot })
+        .then((outcome) => {
+          if (!outcome.result) return;
+          autoReviewedRef.current.add(hash);
+          setAiResult(`ai-review:${row.id}`, outcome.result);
+          const record = reviewRecordFromResult(row, outcome.result);
+          if (record) addAiReview(record);
+        })
+        .finally(() => {
+          inFlightRef.current.delete(hash);
+        });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ai.enabled, ai.autoReviewTop5, opportunities]);
+  }, [ai.enabled, ai.features.strategyReview, ai.autoReviewTop5, opportunities]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -118,10 +133,21 @@ export function AiDashboardCard() {
           accept=".txt,.md,.csv"
           aria-label="Import event notes file"
           onChange={async (e) => {
-            const file = e.target.files?.[0];
-            if (file) setNotes((await file.text()).slice(0, 20000));
+            const input = e.target;
+            const file = input.files?.[0];
+            try {
+              if (file) {
+                setNotesError('');
+                setNotes((await file.text()).slice(0, 20000));
+              }
+            } catch (err) {
+              setNotesError(`Could not read notes file: ${String(err)}`);
+            } finally {
+              input.value = '';
+            }
           }}
         />
+        {notesError && <div className="neg" role="alert" style={{ fontSize: 10, marginTop: 4 }}>{notesError}</div>}
         <AiPanel
           title="Structured event extraction"
           buttonLabel="Extract events with AI"

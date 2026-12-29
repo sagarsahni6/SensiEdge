@@ -211,7 +211,34 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
     return null;
   }
 
-  function emit(kind: TapMessageKind, url: string, payload: unknown): void {
+  const REPLAY_KINDS = new Set<TapMessageKind>([
+    'instrument_metacache',
+    'instrument_metacache_addon',
+    'live_derivative_prices',
+    'get_expiries',
+    'oi_graph',
+    'blocked_strikes',
+  ]);
+  const replayCache = new Map<string, { kind: TapMessageKind; url: string; payload: unknown; brokerId?: string; ts: number }>();
+
+  function cacheForReplay(kind: TapMessageKind, url: string, payload: unknown, brokerId: string | undefined, ts: number, subKey?: string): void {
+    if (!REPLAY_KINDS.has(kind)) return;
+    const key =
+      kind === 'live_derivative_prices' || kind === 'get_expiries' || kind === 'oi_graph'
+        ? `${kind}:${url}`
+        : kind === 'instrument_metacache_addon' && subKey
+          ? `${kind}:${subKey}`
+          : kind;
+    if (replayCache.has(key)) replayCache.delete(key);
+    replayCache.set(key, { kind, url, payload, brokerId, ts });
+    while (replayCache.size > 20) {
+      const oldest = replayCache.keys().next().value;
+      if (oldest === undefined) break;
+      replayCache.delete(oldest);
+    }
+  }
+
+  function emit(kind: TapMessageKind, url: string, payload: unknown, requestId?: string, replaySubKey?: string): void {
     const brokerMatch =
       url.match(/\/instrument_metacache(?:_addon)?\/(\d+)/i) ??
       url.match(/\/v1\/compute\/(\d+)\/(?:broker_data|get_expiries)/i);
@@ -223,6 +250,9 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
         // ignore indexing failures
       }
     }
+    const ts = Date.now();
+    const brokerId = lastBrokerId ?? undefined;
+    cacheForReplay(kind, url, payload, brokerId, ts, replaySubKey);
     try {
       window.postMessage(
         {
@@ -231,8 +261,9 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
           kind,
           url,
           payload,
-          brokerId: lastBrokerId ?? undefined,
-          ts: Date.now(),
+          brokerId,
+          ...(requestId ? { requestId } : {}),
+          ts,
         },
         window.location.origin,
       );
@@ -380,7 +411,6 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
       if (tried.has(bid)) continue;
       tried.add(bid);
       if (!fetchedBrokers.has(bid)) {
-        fetchedBrokers.add(bid);
         try {
           const metaUrl = `https://oxide.sensibull.com/v1/compute/cache/instrument_metacache/${bid}`;
           const r = await origFetch(metaUrl, {
@@ -390,6 +420,7 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
           if (r.status === 401 || r.status === 403 || r.status === 429) throw httpError('Metacache', r);
           if (r.ok) {
             const json = await r.json();
+            fetchedBrokers.add(bid);
             lastBrokerId = bid;
             emit('instrument_metacache', metaUrl, json);
             if (
@@ -399,7 +430,9 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
               return;
             }
           }
-        } catch {
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/\bHTTP (401|403|429)\b/i.test(msg)) throw err;
           // try next broker id
         }
       }
@@ -416,11 +449,13 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
           if (addonRes.status === 401 || addonRes.status === 403 || addonRes.status === 429) throw httpError('Metacache addon', addonRes);
           if (addonRes.ok) {
             const addonJson = await addonRes.json();
-            emit('instrument_metacache_addon', addonUrl, addonJson);
+            emit('instrument_metacache_addon', addonUrl, addonJson, undefined, `${bid}:${u}`);
             if (Array.from(metaLookup.keys()).some((k) => k.startsWith(`${u}|`))) return;
           }
-        } catch {
-          // ignore addon failure
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/\bHTTP (401|403|429)\b/i.test(msg)) throw err;
+          // ignore transient addon failure
         }
       }
     }
@@ -453,18 +488,22 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
           `Could not resolve Sensibull instrument token for ${u} ${l.expiry} ${l.strike}${l.optionType} (indexed ${metaLookup.size} entries, ${symKeys.length} for ${u})`,
         );
       }
-      // Leg integrity: resolved instrument must match the displayed leg.
+      // Leg integrity: resolved instrument must match the displayed leg (incl. underlying).
       if (
+        String(meta.underlying).toUpperCase() !== u ||
         Number(meta.strike) !== Number(l.strike) ||
         String(meta.expiry).slice(0, 10) !== String(l.expiry).slice(0, 10) ||
         String(meta.instrument_type).toUpperCase() !== l.optionType
       ) {
         throw new Error(
-          `Builder leg mismatch for ${u} ${l.expiry} ${l.strike}${l.optionType}: resolved ${meta.tradingsymbol} (${meta.expiry} ${meta.strike}${meta.instrument_type}). Aborting instead of sending a different leg.`,
+          `Builder leg mismatch for ${u} ${l.expiry} ${l.strike}${l.optionType}: resolved ${meta.tradingsymbol} (${meta.underlying} ${meta.expiry} ${meta.strike}${meta.instrument_type}). Aborting instead of sending a different leg.`,
         );
       }
       if (!Number.isInteger(l.lots) || l.lots < 1 || l.lots > 4) {
         throw new Error(`Invalid lots (${l.lots}) for ${u} ${l.strike}${l.optionType}: 1-lot lock allows integer 1-4 (ratio legs).`);
+      }
+      if (!Number.isFinite(l.entryPrice) || l.entryPrice < 0) {
+        throw new Error(`Invalid entryPrice for ${u} ${l.strike}${l.optionType}.`);
       }
       const lotSize = meta.lot_size || l.lotSize || 0;
       if (!lotSize) throw new Error(`Lot size unavailable for ${u}; Builder hand-off aborted rather than guessing.`);
@@ -545,13 +584,17 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
   const exactMarginCache = new Map<string, { ts: number; data: { total: number; span: number; exposure: number; hedgeBenefit: number } }>();
 
   async function fetchExactMargin(underlying: string, legs: BuilderInputLeg[]): Promise<{ total: number; span: number; exposure: number; hedgeBenefit: number }> {
+    const now = Date.now();
+    for (const [k, v] of exactMarginCache.entries()) {
+      if (now - v.ts >= 30_000) exactMarginCache.delete(k);
+    }
     const u = underlying.toUpperCase();
     const sig = `${u}::${legs
-      .map((l) => `${l.expiry}:${l.strike}:${l.optionType}:${l.action}:${l.lots}`)
+      .map((l) => `${l.expiry}:${l.strike}:${l.optionType}:${l.action}:${l.lots}:${Number.isFinite(l.entryPrice) ? l.entryPrice.toFixed(2) : '0'}`)
       .sort()
       .join('|')}`;
     const cached = exactMarginCache.get(sig);
-    if (cached && Date.now() - cached.ts < 30_000) {
+    if (cached && now - cached.ts < 30_000) {
       return cached.data;
     }
 
@@ -652,6 +695,7 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
           lastErr = `Margin (${attempt.ver}) response did not contain total margin`;
         } catch (err) {
           lastErr = String(err instanceof Error ? err.message : err);
+          if (/\bHTTP (401|403|429)\b/i.test(lastErr)) throw new Error(lastErr);
         }
       }
     }
@@ -659,16 +703,18 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
   }
 
   async function fetchBlockedStrikes(): Promise<void> {
-    const res = await origFetch('https://oxide.sensibull.com/v1/compute/cache/blocked_strikes/1', {
+    const bid = inferBrokerIdFromHost()[0] ?? '1';
+    const url = `https://oxide.sensibull.com/v1/compute/cache/blocked_strikes/${bid}`;
+    const res = await origFetch(url, {
       method: 'GET',
       credentials: 'include',
     });
     if (!res.ok) throw httpError('Blocked strikes', res);
     const json = await res.json();
-    emit('blocked_strikes', 'https://oxide.sensibull.com/v1/compute/cache/blocked_strikes/1', json);
+    emit('blocked_strikes', url, json);
   }
 
-  async function scanSymbolPrices(underlying: string): Promise<void> {
+  async function scanSymbolPrices(underlying: string, requestId?: string): Promise<void> {
     const u = underlying.trim().toUpperCase();
     await ensureMetacacheForSymbol(u);
     const token = underlyerTokenBySymbol.get(u);
@@ -679,7 +725,7 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
     const res = await origFetch(url, { method: 'GET', credentials: 'include' });
     if (!res.ok) throw httpError(u, res);
     const json = await res.json();
-    emit('live_derivative_prices', url, json);
+    emit('live_derivative_prices', url, json, requestId);
   }
 
   window.addEventListener('message', (ev: MessageEvent) => {
@@ -696,14 +742,41 @@ import { validateActiveFetchUrl } from '../engine/security-validation';
     if (!msg || msg.source !== 'sensiedge-bridge') return;
 
     if (msg.command === 'handshake-request') {
+      // Dispatch synchronously so bridge.ts captures NONCE before replayed messages arrive.
       window.dispatchEvent(new CustomEvent('sensiedge:tap-ready', { detail: { nonce: NONCE } }));
+      const cutoff = Date.now() - 5 * 60_000;
+      const entries = Array.from(replayCache.values())
+        .filter((e) => e.ts >= cutoff)
+        .sort((a, b) => {
+          const pri = (k: TapMessageKind) =>
+            k === 'instrument_metacache' ? 0 : k === 'instrument_metacache_addon' ? 1 : 2;
+          return pri(a.kind) - pri(b.kind) || a.ts - b.ts;
+        });
+      for (const entry of entries) {
+        try {
+          window.postMessage(
+            {
+              source: 'sensiedge-tap',
+              nonce: NONCE,
+              kind: entry.kind,
+              url: entry.url,
+              payload: entry.payload,
+              brokerId: entry.brokerId,
+              ts: entry.ts,
+            },
+            window.location.origin,
+          );
+        } catch {
+          // ignore cloning failure
+        }
+      }
       return;
     }
 
     if (msg.nonce !== NONCE) return;
 
     if (msg.command === 'scan-symbol' && msg.requestId && msg.underlying) {
-      scanSymbolPrices(msg.underlying)
+      scanSymbolPrices(msg.underlying, msg.requestId)
         .then(() => {
           window.postMessage(
             { source: 'sensiedge-tap-reply', nonce: NONCE, requestId: msg.requestId, ok: true },

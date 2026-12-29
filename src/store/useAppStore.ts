@@ -88,7 +88,7 @@ export const DEFAULT_FILTERS: UiFilters = {
   lots: 1,
   minPopPct: 0,
   minRiskReward: 0,
-  enforceLiquidity: true,
+  enforceLiquidity: false,
   skipBlockedStrikes: true,
   minLtp: 0.5,
   minOi: 0,
@@ -247,33 +247,37 @@ function sanitizeSettings(raw: unknown): UiSettings {
 function sanitizeFilters(raw: unknown): UiFilters {
   const f = isRecord(raw) ? raw : {};
   const m = { ...DEFAULT_FILTERS, ...f } as UiFilters;
+  const fin = (v: unknown, fallback: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  const validDirections = new Set(['BULLISH', 'BEARISH', 'NEUTRAL', 'VOLATILE']);
+  const validFamilies = new Set(STRATEGY_FAMILIES.map((sf) => sf.id));
+  const cleanFamilies = Array.isArray(m.enabledFamilies)
+    ? m.enabledFamilies.filter((id) => typeof id === 'string' && validFamilies.has(id))
+    : [];
   return {
     mode: m.mode === 'manual' ? 'manual' : 'auto',
-    manualDirection: m.manualDirection ?? 'NEUTRAL',
-    targetPriceLow: typeof m.targetPriceLow === 'number' ? m.targetPriceLow : null,
-    targetPriceHigh: typeof m.targetPriceHigh === 'number' ? m.targetPriceHigh : null,
+    manualDirection: validDirections.has(m.manualDirection) ? m.manualDirection : 'NEUTRAL',
+    targetPriceLow: typeof m.targetPriceLow === 'number' && Number.isFinite(m.targetPriceLow) ? m.targetPriceLow : null,
+    targetPriceHigh: typeof m.targetPriceHigh === 'number' && Number.isFinite(m.targetPriceHigh) ? m.targetPriceHigh : null,
     targetDateIso: typeof m.targetDateIso === 'string' ? m.targetDateIso : null,
-    targetIvShiftPts: typeof m.targetIvShiftPts === 'number' ? m.targetIvShiftPts : 0,
-    enabledFamilies:
-      Array.isArray(m.enabledFamilies) && m.enabledFamilies.length > 0
-        ? m.enabledFamilies
-        : DEFAULT_FILTERS.enabledFamilies,
+    targetIvShiftPts: fin(m.targetIvShiftPts, 0),
+    enabledFamilies: cleanFamilies.length > 0 ? cleanFamilies : DEFAULT_FILTERS.enabledFamilies,
     primaryExpiry: typeof m.primaryExpiry === 'string' ? m.primaryExpiry : null,
     secondaryExpiry: typeof m.secondaryExpiry === 'string' ? m.secondaryExpiry : null,
     minLegs: 1,
-    maxLegs: typeof m.maxLegs === 'number' ? Math.max(1, Math.min(6, m.maxLegs)) : 6,
+    maxLegs: Math.max(1, Math.min(6, Math.round(fin(m.maxLegs, 6)))),
     lots: 1,
-    minPopPct: typeof m.minPopPct === 'number' ? m.minPopPct : 0,
-    minRiskReward: typeof m.minRiskReward === 'number' ? m.minRiskReward : 0,
+    minPopPct: Math.max(0, Math.min(100, fin(m.minPopPct, 0))),
+    minRiskReward: Math.max(0, fin(m.minRiskReward, 0)),
     enforceLiquidity: m.enforceLiquidity !== false,
     skipBlockedStrikes: m.skipBlockedStrikes !== false,
-    minLtp: typeof m.minLtp === 'number' ? m.minLtp : 0.5,
-    minOi: typeof m.minOi === 'number' ? m.minOi : 0,
-    minVolume: typeof m.minVolume === 'number' ? m.minVolume : 0,
-    maxResults: typeof m.maxResults === 'number' ? m.maxResults : 24,
-    maxSpreadPct: typeof m.maxSpreadPct === 'number' ? m.maxSpreadPct : 20,
-    maxQuoteAgeSec: typeof m.maxQuoteAgeSec === 'number' ? m.maxQuoteAgeSec : 120,
-    freshnessMaxAgeSec: typeof m.freshnessMaxAgeSec === 'number' ? m.freshnessMaxAgeSec : 30,
+    minLtp: Math.max(0, fin(m.minLtp, 0.5)),
+    minOi: Math.max(0, fin(m.minOi, 0)),
+    minVolume: Math.max(0, fin(m.minVolume, 0)),
+    maxResults: Math.max(1, Math.min(200, Math.round(fin(m.maxResults, 24)))),
+    maxSpreadPct: Math.max(0, fin(m.maxSpreadPct, 20)),
+    maxQuoteAgeSec: Math.max(0, fin(m.maxQuoteAgeSec, 120)),
+    freshnessMaxAgeSec: Math.max(0, fin(m.freshnessMaxAgeSec, 30)),
     weights: normalizeWeights(isRecord(f.weights) ? (f.weights as Partial<ScoreWeights>) : DEFAULT_SCORE_WEIGHTS),
   };
 }
@@ -425,9 +429,12 @@ interface AppStore {
   aiResults: Record<string, AiResult>;
   setAiResult: (key: string, result: AiResult) => void;
   aiReviews: AiReviewRecord[];
+  lastAutoBriefAt: number;
+  setLastAutoBriefAt: (ts: number) => void;
   addAiReview: (review: AiReviewRecord) => void;
   updateAiReviewOutcome: (id: string, pnl: number) => void;
   clearAiReviews: () => void;
+  applyExternalStorageState: (v2: unknown) => void;
   setHub: (hub: HubStateSnapshot) => void;
   setActiveTab: (tab: ActiveTab | string) => void;
   setActiveUnderlying: (symbol: string) => void;
@@ -455,6 +462,7 @@ interface AppStore {
 
 let genWorker: Worker | null = null;
 let genReqSeq = 0;
+let notifSeq = 0;
 
 function getWorker(): Worker | null {
   if (genWorker) return genWorker;
@@ -560,7 +568,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   addNotificationLog: (entry) => {
     set((s) => ({
       notificationLog: [
-        { ...entry, id: `n-${Date.now()}-${s.notificationLog.length}`, ts: Date.now() },
+        { ...entry, id: `n-${Date.now()}-${++notifSeq}`, ts: Date.now() },
         ...s.notificationLog,
       ].slice(0, 50),
     }));
@@ -572,6 +580,26 @@ export const useAppStore = create<AppStore>((set, get) => ({
   aiResults: {},
   setAiResult: (key, result) => set((s) => ({ aiResults: { ...s.aiResults, [key]: result } })),
   aiReviews: [],
+  lastAutoBriefAt: 0,
+  setLastAutoBriefAt: (lastAutoBriefAt) => set({ lastAutoBriefAt }),
+  applyExternalStorageState: (v2) => {
+    if (!isRecord(v2) || v2.version !== STORAGE_VERSION) return;
+    const migrated = migratePersistedState({ v2 });
+    set({
+      settings: migrated.settings,
+      filters: migrated.filters,
+      watchlist: migrated.watchlist,
+      customPlaybooks: migrated.customPlaybooks,
+      opportunityFilters: migrated.opportunityFilters,
+      scannerConfig: migrated.scannerConfig,
+      savedOpportunities: migrated.savedOpportunities,
+      compareIds: migrated.compareIds,
+      firstRunDismissed: migrated.firstRunDismissed,
+      notificationLog: migrated.notificationLog,
+      aiReviews: migrated.aiReviews,
+      storageError: null,
+    });
+  },
   addAiReview: (review) => {
     set((s) => ({
       aiReviews: [review, ...s.aiReviews.filter((r) => r.id !== review.id)].slice(0, 200),
@@ -596,10 +624,24 @@ export const useAppStore = create<AppStore>((set, get) => ({
     try {
       chrome.runtime?.sendMessage?.({ type: 'SET_ACTIVE_UNDERLYING', underlying: symbol });
     } catch { /* outside extension */ }
-    set((s) => ({
-      hub: s.hub ? { ...s.hub, activeUnderlying: symbol } : s.hub,
-      filters: { ...s.filters, primaryExpiry: null, secondaryExpiry: null },
-    }));
+    set((s) => {
+      if (s.hub?.activeUnderlying === symbol) return s;
+      return {
+        hub: s.hub ? { ...s.hub, activeUnderlying: symbol } : s.hub,
+        filters: { ...s.filters, primaryExpiry: null, secondaryExpiry: null },
+        strategies: [],
+        selectedStrategyId: null,
+        pinnedStrategyIds: [],
+        exactMarginByStrategyId: {},
+        bias: null,
+        evaluatedCount: 0,
+        filteredOutCount: 0,
+        lastScanTickCount: 0,
+        lastScanAt: null,
+        snapshots: [],
+        deltas: [],
+      };
+    });
   },
   updateFilters: (patch) => {
     set((s) => ({ filters: { ...s.filters, ...patch, lots: 1, minLegs: 1 } }));
@@ -635,12 +677,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   saveCustomPlaybook: (name, description) => {
     set((s) => {
+      const { primaryExpiry: _pe, secondaryExpiry: _se, ...reusable } = s.filters;
       const pb: StrategyPlaybook = {
         id: `custom-${Date.now()}`,
         name: name.trim(),
         description: description.trim() || 'Saved filter profile',
         isBuiltin: false,
-        patch: { ...s.filters } as unknown as StrategyPlaybook['patch'],
+        patch: reusable as unknown as StrategyPlaybook['patch'],
       };
       return { customPlaybooks: [...s.customPlaybooks, pb], activePlaybookId: pb.id };
     });
@@ -682,17 +725,18 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   selectStrategy: (id, switchToDetail = false) =>
     set((s) => ({ selectedStrategyId: id, activeTab: switchToDetail && id ? 'detail' : s.activeTab })),
-  togglePinStrategy: (id) =>
-    set((s) => {
-      if (s.pinnedStrategyIds.includes(id)) {
-        return { pinnedStrategyIds: s.pinnedStrategyIds.filter((x) => x !== id) };
-      }
-      if (s.pinnedStrategyIds.length >= 4) {
-        s.setToast('You can compare up to 4 strategies at once.');
-        return s;
-      }
-      return { pinnedStrategyIds: [...s.pinnedStrategyIds, id] };
-    }),
+  togglePinStrategy: (id) => {
+    const current = get().pinnedStrategyIds;
+    if (current.includes(id)) {
+      set({ pinnedStrategyIds: current.filter((x) => x !== id) });
+      return;
+    }
+    if (current.length >= 4) {
+      get().setToast('You can compare up to 4 strategies at once.');
+      return;
+    }
+    set({ pinnedStrategyIds: [...current, id] });
+  },
   clearPinnedStrategies: () => set({ pinnedStrategyIds: [] }),
   setExactMargin: (id, margin) =>
     set((s) => ({ exactMarginByStrategyId: { ...s.exactMarginByStrategyId, [id]: margin } })),
@@ -709,9 +753,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
   setSnapshotsData: (snapshots, deltas) => set({ snapshots, deltas }),
   runGeneration: () => {
-    const market = getActiveMarket(get().hub);
+    const hub = get().hub;
+    const market = getActiveMarket(hub);
     if (!market || Object.keys(market.chains).length === 0) {
-      get().setToast('No Option Chain loaded yet. Open Sensibull Option Chain tab.');
+      const detail = hub?.lastIngestError ? ` (${hub.lastIngestError})` : '';
+      get().setToast(`No Option Chain loaded yet. Open Sensibull Option Chain tab.${detail}`);
       return;
     }
     const { filters, settings } = get();
@@ -727,9 +773,29 @@ export const useAppStore = create<AppStore>((set, get) => ({
     };
     const worker = getWorker();
     if (worker) {
+      const reqSymbol = market.underlying;
+      const cleanup = () => {
+        worker.removeEventListener('message', onMsg);
+        worker.removeEventListener('error', onErr);
+        worker.removeEventListener('messageerror', onMsgErr);
+      };
+      const onErr = (err: ErrorEvent) => {
+        cleanup();
+        if (reqId !== genReqSeq) return;
+        set({ isGenerating: false });
+        get().setToast(`Strategy worker error: ${err.message || 'unknown error'}`);
+      };
+      const onMsgErr = () => {
+        cleanup();
+        if (reqId !== genReqSeq) return;
+        set({ isGenerating: false });
+        get().setToast('Strategy worker returned unreadable data.');
+      };
       const onMsg = (ev: MessageEvent<{ requestId: number; ok: boolean; result?: ReturnType<typeof generateRankedStrategies>; error?: string }>) => {
         if (ev.data.requestId !== reqId) return;
-        worker.removeEventListener('message', onMsg);
+        cleanup();
+        // Discard stale responses after a newer request or symbol switch.
+        if (reqId !== genReqSeq || getActiveMarket(get().hub)?.underlying !== reqSymbol) return;
         if (ev.data.ok && ev.data.result) {
           const r = ev.data.result;
           set({
@@ -748,7 +814,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
         }
       };
       worker.addEventListener('message', onMsg);
-      worker.postMessage({ requestId: reqId, payload });
+      worker.addEventListener('error', onErr);
+      worker.addEventListener('messageerror', onMsgErr);
+      try {
+        worker.postMessage({ requestId: reqId, payload });
+      } catch (err) {
+        cleanup();
+        set({ isGenerating: false });
+        get().setToast(`Could not start strategy worker: ${String(err)}`);
+      }
       return;
     }
     try {

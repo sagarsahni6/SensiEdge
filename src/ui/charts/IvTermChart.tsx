@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
+import { echarts } from './echarts-setup';
 import type { TermStructureSummary } from '../../engine/vol-surface';
 
 interface IvTermChartProps {
@@ -27,6 +27,7 @@ export function IvTermChart({ term, height = 180 }: IvTermChartProps) {
   useEffect(() => {
     const chart = instRef.current;
     if (!chart || term.points.length === 0) return;
+    chart.resize();
     const textColor = '#475569';
     const gridColor = '#e2e8f0';
 
@@ -36,6 +37,7 @@ export function IvTermChart({ term, height = 180 }: IvTermChartProps) {
         grid: { left: 42, right: 12, top: 24, bottom: 26 },
         tooltip: {
           trigger: 'axis',
+          renderMode: 'richText',
           backgroundColor: '#fff',
           borderColor: '#cbd5e1',
           textStyle: { color: '#0f172a', fontSize: 11 },
@@ -70,17 +72,22 @@ export function IvTermChart({ term, height = 180 }: IvTermChartProps) {
     );
   }, [term ]);
 
-  if (term.points.length === 0) {
-    return (
-      <div role="img" aria-label={`IV term structure, ${term.points.length} expiries` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
-        No chart data yet.
-      </div>
-    );
-  }
+  const hasData = term.points.length > 0;
+  const ariaLabel = `IV term structure, ${term.points.length} expiries`;
   return (
     <div>
-      <div ref={ref} role="img" aria-label={`IV term structure, ${term.points.length} expiries`} style={{ width: '100%', height }} />
-      <div className="dim" style={{ fontSize: 9.5 }}>{`IV term structure, ${term.points.length} expiries`}</div>
+      {!hasData && (
+        <div role="img" aria-label={`${ariaLabel} — no data yet`} className="empty-state" style={{ height, fontSize: 11 }}>
+          No chart data yet.
+        </div>
+      )}
+      <div
+        ref={ref}
+        role="img"
+        aria-label={ariaLabel}
+        style={{ width: '100%', height, display: hasData ? 'block' : 'none' }}
+      />
+      {hasData && <div className="dim" style={{ fontSize: 9.5 }}>{ariaLabel}</div>}
     </div>
   );
 }

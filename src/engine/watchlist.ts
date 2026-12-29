@@ -50,7 +50,7 @@ export const DEFAULT_STOCK_WATCHLIST: string[] = [
   'CIPLA',
   'DIVISLAB',
   'EICHERMOT',
-  'HEROMOTOCH',
+  'HEROMOTOCO',
   'BAJAJ-AUTO',
   'BPCL',
   'IOC',
@@ -93,15 +93,17 @@ export function getActiveEventFlags(
   windowDays = 5,
 ): EventRiskFlag[] {
   const sym = symbol.toUpperCase();
+  const istNow = new Date(nowMs + 5.5 * 3600_000);
   const todayMs = Date.UTC(
-    new Date(nowMs).getUTCFullYear(),
-    new Date(nowMs).getUTCMonth(),
-    new Date(nowMs).getUTCDate(),
+    istNow.getUTCFullYear(),
+    istNow.getUTCMonth(),
+    istNow.getUTCDate(),
   );
+  const indexSet = new Set(DEFAULT_INDEX_WATCHLIST);
   const maxMs = todayMs + windowDays * 86400_000;
   return flags.filter((f) => {
     const fs = f.symbol.toUpperCase();
-    if (fs !== sym && fs !== 'ALL' && fs !== 'INDEX') return false;
+    if (fs !== sym && fs !== 'ALL' && !(fs === 'INDEX' && indexSet.has(sym))) return false;
     const dMs = Date.parse(`${f.dateIso}T00:00:00Z`);
     if (!Number.isFinite(dMs)) return false;
     return dMs >= todayMs - 86400_000 && dMs <= maxMs;

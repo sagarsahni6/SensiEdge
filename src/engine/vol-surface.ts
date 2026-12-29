@@ -121,9 +121,9 @@ export function queryVolAtScenario(
     } else if (volModel === 'sticky_strike') {
       sigma = baseLegIv;
     } else {
-      sigma = smile.atmIv;
+      if (smile.atmIv > 0) sigma = smile.atmIv;
     }
-  } else if (volModel === 'flat' && smile) {
+  } else if (volModel === 'flat' && smile && smile.atmIv > 0) {
     sigma = smile.atmIv;
   }
 

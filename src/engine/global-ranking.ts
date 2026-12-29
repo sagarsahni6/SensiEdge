@@ -76,7 +76,12 @@ export function rankGlobalTopStrategies(args: {
       skipped.push({ symbol, reason: 'no chain captured yet' });
       continue;
     }
-    const gate = assessFreshness(market, nowMs, args.baseFilters.freshnessMaxAgeSec ?? 30);
+    const gate = assessFreshness(
+      market,
+      nowMs,
+      args.baseFilters.freshnessMaxAgeSec ?? 30,
+      args.baseFilters.primaryExpiry,
+    );
     ageBySymbol.set(symbol, gate.chainAgeSec);
     const identityReasons = gate.reasons.filter((r) => /mismatch|fusion|belongs to/i.test(r));
     if (identityReasons.length > 0) {
@@ -88,7 +93,7 @@ export function rankGlobalTopStrategies(args: {
     const exp = gate.expiry ?? Object.keys(market.chains).sort()[0];
     const chain = exp ? market.chains[exp] : undefined;
     const sampleLot = chain
-      ? [...Object.values(chain.calls), ...Object.values(chain.puts)][0]?.lotSize
+      ? [...Object.values(chain.calls), ...Object.values(chain.puts)].find((c) => c.lotSize > 0)?.lotSize
       : undefined;
     if (!sampleLot || sampleLot <= 0 || (!market.isIndex && sampleLot <= 1)) {
       skipped.push({ symbol, reason: 'lot size unknown from capture (not guessed)' });
@@ -96,7 +101,7 @@ export function rankGlobalTopStrategies(args: {
     }
     const gen = generateRankedStrategies({
       market,
-      filters: { ...args.baseFilters, mode: 'auto', maxResults: 80 },
+      filters: { ...args.baseFilters, mode: 'auto', maxResults: Number.MAX_SAFE_INTEGER },
       pricing: args.pricing,
       charges: args.charges,
       margin: args.margin,

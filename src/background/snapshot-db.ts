@@ -35,9 +35,22 @@ const lastBlastLogByKey = new Map<string, number>();
 
 export async function logBlastSignal(row: BlastSignalLogRow): Promise<boolean> {
   if (row.phase === 'DORMANT' || row.phase === 'COILING') return false;
+  if (!Number.isFinite(row.spotAtSignal) || row.spotAtSignal <= 0 || !Number.isFinite(row.ts)) return false;
   const key = `${row.underlying}|${row.phase}`;
-  const last = lastBlastLogByKey.get(key) ?? 0;
-  if (row.ts - last < 15 * 60_000) return false;
+  let last = lastBlastLogByKey.get(key) ?? 0;
+  if (last === 0) {
+    const latest = await db.blastSignals
+      .where('[underlying+ts]')
+      .between([row.underlying, 0], [row.underlying, Number.MAX_SAFE_INTEGER])
+      .reverse()
+      .filter((r) => r.phase === row.phase)
+      .first();
+    if (latest) {
+      last = latest.ts;
+      lastBlastLogByKey.set(key, last);
+    }
+  }
+  if (row.ts < last || row.ts - last < 15 * 60_000) return false;
   lastBlastLogByKey.set(key, row.ts);
   await db.blastSignals.add({ ...row, evaluated: false });
   // Prune signal log older than 30 days so it cannot grow unbounded.
@@ -102,12 +115,24 @@ export async function getBlastSignalStats(underlying?: string, limit = 60): Prom
 const lastSavedBySymbol = new Map<string, number>();
 
 export async function recordMarketSnapshot(state: UnderlyingMarketState): Promise<void> {
-  const ts = state.lastUpdatedAt || Date.now();
-  const prev = lastSavedBySymbol.get(state.underlying) ?? 0;
+  const spotTs = state.spotPrice?.updatedAt ?? 0;
+  if (!spotTs || !Number.isFinite(spotTs)) return;
+  const ts = spotTs;
+  let prev = lastSavedBySymbol.get(state.underlying) ?? 0;
+  if (prev === 0) {
+    const latest = await db.snapshots
+      .where('[underlying+ts]')
+      .between([state.underlying, 0], [state.underlying, Number.MAX_SAFE_INTEGER])
+      .last();
+    if (latest) {
+      prev = latest.ts;
+      lastSavedBySymbol.set(state.underlying, prev);
+    }
+  }
   if (ts - prev < MIN_CAPTURE_INTERVAL_MS) return;
 
   const spot = state.spotPrice?.value ?? 0;
-  if (spot <= 0) return;
+  if (!Number.isFinite(spot) || spot <= 0) return;
 
   const primaryExpiry = state.selectedExpiry ?? Object.keys(state.chains).sort()[0];
   const chain = primaryExpiry ? state.chains[primaryExpiry] : undefined;
@@ -153,7 +178,7 @@ export async function recordMarketSnapshot(state: UnderlyingMarketState): Promis
   if (atmStraddleLtp === null && chain && chain.atmStrike > 0) {
     const ce = chain.calls[chain.atmStrike]?.ltp;
     const pe = chain.puts[chain.atmStrike]?.ltp;
-    if (ce !== undefined && pe !== undefined) atmStraddleLtp = ce + pe;
+    if (ce !== undefined && pe !== undefined && ce > 0 && pe > 0) atmStraddleLtp = ce + pe;
   }
 
   const pcr =
@@ -186,12 +211,9 @@ export async function recordMarketSnapshot(state: UnderlyingMarketState): Promis
   lastSavedBySymbol.set(state.underlying, ts);
   await db.snapshots.add(row);
 
-  // Prune old rows opportunistically
+  // Prune old rows globally and per symbol
   const cutoff = ts - RETENTION_MS;
-  await db.snapshots
-    .where('[underlying+ts]')
-    .between([state.underlying, 0], [state.underlying, cutoff])
-    .delete();
+  await db.snapshots.where('ts').below(cutoff).delete();
 
   const count = await db.snapshots.where('underlying').equals(state.underlying).count();
   if (count > MAX_ROWS_PER_SYMBOL) {
@@ -205,6 +227,7 @@ export async function recordMarketSnapshot(state: UnderlyingMarketState): Promis
 }
 
 export async function getSnapshots(underlying: string, limit = 500): Promise<IntradaySnapshotRow[]> {
+  if (limit <= 0) return [];
   const rows = await db.snapshots
     .where('[underlying+ts]')
     .between([underlying, 0], [underlying, Number.MAX_SAFE_INTEGER])
@@ -246,15 +269,20 @@ export async function computeDeltas(underlying: string): Promise<SnapshotDeltaWi
       base = rows.find((r) => r.ts >= sessionStartMs) ?? rows[0];
     } else {
       const targetTs = latest.ts - w.mins * 60_000;
-      // Pick closest row at or before targetTs (or within 2m tolerance)
+      const minAcceptableTs = Math.max(sessionStartMs, targetTs - Math.max(5 * 60_000, w.mins * 30_000));
+      // Pick closest same-session row at or before targetTs within gap tolerance (never overnight close).
       for (let i = rows.length - 2; i >= 0; i--) {
+        if (rows[i].ts < minAcceptableTs) break;
         if (rows[i].ts <= targetTs) {
           base = rows[i];
           break;
         }
       }
-      if (!base && latest.ts - rows[0].ts >= w.mins * 30_000) {
-        base = rows[0];
+      if (!base) {
+        const firstInSession = rows.find((r) => r.ts >= sessionStartMs);
+        if (firstInSession && latest.ts - firstInSession.ts >= w.mins * 30_000) {
+          base = firstInSession;
+        }
       }
     }
 
@@ -290,15 +318,23 @@ export async function computeDeltas(underlying: string): Promise<SnapshotDeltaWi
 export async function logJournalEntries(entries: JournalEntry[]): Promise<number> {
   let saved = 0;
   for (const e of entries) {
-    const existing = await db.journal.where('key').equals(e.key).first();
-    if (existing) continue;
-    await db.journal.add({ ...e, outcome: 'OPEN' });
-    saved += 1;
+    try {
+      const existing = await db.journal.where('key').equals(e.key).first();
+      if (existing) continue;
+      await db.journal.add({ ...e, outcome: 'OPEN' });
+      saved += 1;
+    } catch (err) {
+      if (err && typeof err === 'object' && (err as { name?: string }).name === 'ConstraintError') {
+        continue;
+      }
+      throw err;
+    }
   }
   return saved;
 }
 
 export async function getJournalEntries(limit = 500): Promise<JournalEntry[]> {
+  if (limit <= 0) return [];
   const all = await db.journal.orderBy('ts').toArray();
   return all.slice(-limit);
 }
@@ -309,11 +345,12 @@ export async function closeJournalEntry(
   outcome: Exclude<JournalOutcome, 'OPEN'>,
   exitSpot?: number,
 ): Promise<boolean> {
+  if (!Number.isFinite(realisedPnl)) return false;
   const n = await db.journal.update(id, {
     outcome,
     realisedPnl: Math.round(realisedPnl),
     closedTs: Date.now(),
-    exitSpot,
+    exitSpot: exitSpot !== undefined && Number.isFinite(exitSpot) ? exitSpot : undefined,
   });
   return n > 0;
 }

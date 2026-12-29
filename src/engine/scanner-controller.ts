@@ -218,6 +218,15 @@ export function setManagedTabs(
     .filter((t) => Number.isInteger(t.tabId) && t.tabId > 0 && !seen.has(t.tabId) && seen.add(t.tabId))
     .slice(0, next.poolSize)
     .map((t) => ({ ...t }));
+  const liveIds = new Set(next.managedTabs.map((t) => t.tabId));
+  for (const s of next.symbols) {
+    if (s.state === 'scanning' && s.assignedTabId !== undefined && !liveIds.has(s.assignedTabId)) {
+      s.state = s.updatedAt ? 'stale' : 'pending';
+      s.assignedTabId = undefined;
+      s.startedAt = undefined;
+      s.nextRefreshAt = Date.now();
+    }
+  }
   return next;
 }
 
@@ -302,8 +311,11 @@ export function completeScannerSymbol(
   row.assignedTabId = undefined;
   row.startedAt = undefined;
   next.lastRefreshAt = now;
-  next.consecutiveFailures = 0;
-  next.circuitOpenUntil = undefined;
+  // Do not let a sibling in-flight tab clear an active rate-limit circuit breaker.
+  if (!next.circuitOpenUntil || next.circuitOpenUntil <= now) {
+    next.consecutiveFailures = 0;
+    next.circuitOpenUntil = undefined;
+  }
   next.managedTabs = next.managedTabs.map((t) =>
     t.tabId === tabId ? { ...t, state: 'idle', symbol: undefined, lastSeenAt: now } : t,
   );
@@ -352,11 +364,12 @@ export function failScannerSymbol(
     row.state = row.updatedAt ? 'stale' : 'pending';
     row.nextRefreshAt = now + backoffMs;
   }
-  next.nextRefreshAt = Math.min(
-    next.circuitOpenUntil ?? Number.POSITIVE_INFINITY,
-    ...next.symbols.map((s) => s.nextRefreshAt ?? Number.POSITIVE_INFINITY),
-  );
-  if (!Number.isFinite(next.nextRefreshAt)) next.nextRefreshAt = undefined;
+  if (next.circuitOpenUntil && next.circuitOpenUntil > now) {
+    next.nextRefreshAt = next.circuitOpenUntil;
+  } else {
+    next.nextRefreshAt = Math.min(...next.symbols.map((s) => s.nextRefreshAt ?? Number.POSITIVE_INFINITY));
+    if (!Number.isFinite(next.nextRefreshAt)) next.nextRefreshAt = undefined;
+  }
   return next;
 }
 
@@ -424,15 +437,21 @@ export function recoverScannerState(
       .filter((s): s is ScannerSymbolStatus => Boolean(s && typeof s === 'object'))
       .map((s) => [String(s.symbol).toUpperCase(), s]),
   );
+  const circuitOpenUntil =
+    typeof o.circuitOpenUntil === 'number' && Number.isFinite(o.circuitOpenUntil) && o.circuitOpenUntil > now
+      ? o.circuitOpenUntil
+      : undefined;
   base.symbols = base.symbols.map((row) => {
     const old = saved.get(row.symbol);
     if (!old) return row;
     const updatedAt = typeof old.updatedAt === 'number' && Number.isFinite(old.updatedAt) ? old.updatedAt : undefined;
+    const isFresh = Boolean(updatedAt && now - updatedAt <= SCANNER_STALE_AFTER_MS);
+    const baseNext = isFresh && updatedAt ? updatedAt + base.intervalSec * 1000 : now;
     return {
       symbol: row.symbol,
-      state: updatedAt ? (now - updatedAt > SCANNER_STALE_AFTER_MS ? 'stale' : 'ok') : 'pending',
+      state: updatedAt ? (isFresh ? 'ok' : 'stale') : 'pending',
       updatedAt,
-      nextRefreshAt: now,
+      nextRefreshAt: circuitOpenUntil ? Math.max(baseNext, circuitOpenUntil) : baseNext,
       reason: typeof old.reason === 'string' ? old.reason.slice(0, 240) : undefined,
       attempts: 0,
     };
@@ -447,10 +466,18 @@ export function recoverScannerState(
   base.state = o.state === 'running' || o.state === 'paused' || o.state === 'auth_required' ? o.state : 'idle';
   base.startedAt = typeof o.startedAt === 'number' ? o.startedAt : undefined;
   base.lastRefreshAt = typeof o.lastRefreshAt === 'number' ? o.lastRefreshAt : undefined;
-  base.nextRefreshAt = base.state === 'running' ? now : undefined;
+  base.circuitOpenUntil = circuitOpenUntil;
+  const upcoming = base.symbols
+    .map((s) => s.nextRefreshAt)
+    .filter((v): v is number => typeof v === 'number')
+    .sort((a, b) => a - b)[0];
+  base.nextRefreshAt = base.state === 'running' ? (circuitOpenUntil ?? upcoming ?? now) : undefined;
   base.message = base.state === 'running'
     ? 'Scanner state recovered after service-worker restart; in-flight symbols were re-queued.'
     : typeof o.message === 'string' ? o.message : undefined;
-  base.consecutiveFailures = 0;
+  base.consecutiveFailures =
+    circuitOpenUntil && typeof o.consecutiveFailures === 'number' && Number.isFinite(o.consecutiveFailures) && o.consecutiveFailures > 0
+      ? Math.floor(o.consecutiveFailures)
+      : 0;
   return base;
 }

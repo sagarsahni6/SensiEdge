@@ -260,7 +260,7 @@ function pickWinner(
  * never merely the next row of a truncated list.
  */
 export function selectWinnerCategories(candidates: RankedStrategy[]): WinnerSelection[] {
-  const pool = dedupeCandidates(candidates).filter((c) => !c.stale);
+  const pool = dedupeCandidates(candidates.filter((c) => !c.stale));
   const defs: Array<{
     category: WinnerCategory;
     valueOf: (c: RankedStrategy) => number | null;

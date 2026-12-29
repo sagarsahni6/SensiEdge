@@ -49,7 +49,10 @@ export function scoreUnderlyingOpportunity(
   eventFlags: EventRiskFlag[] = [],
   nowMs = Date.now(),
 ): OpportunityScore | null {
-  const exp = market.selectedExpiry ?? Object.keys(market.chains).sort()[0];
+  const exp =
+    market.selectedExpiry && market.chains[market.selectedExpiry]
+      ? market.selectedExpiry
+      : Object.keys(market.chains).sort()[0];
   const chain = exp ? market.chains[exp] : undefined;
   if (!exp || !chain) return null;
 

@@ -51,6 +51,7 @@ export interface MainTapPostMessage {
   url: string;
   payload: unknown;
   brokerId?: string;
+  requestId?: string;
   ts: number;
 }
 
@@ -64,6 +65,7 @@ export interface BridgeIngestEvent {
   spotPrice?: number | null;
   spotChangePct?: number | null;
   lotSize?: number;
+  symbolLotSizes?: Record<string, number>;
   selectedExpiry?: string | null;
   availableExpiries?: string[];
   chain?: ExpiryChainData;
@@ -144,7 +146,7 @@ export type RuntimeResponse = (
   | { ok: true; state?: HubStateSnapshot }
   | { ok: true; snapshots?: IntradaySnapshotRow[]; deltas?: SnapshotDeltaWindow[] }
   | { ok: true; blastRows?: BlastSignalLogRow[]; evaluatedCount?: number; hits?: number; hitRatePct?: number | null }
-  | { ok: true; fetched?: boolean; url?: string; message?: string; margin?: ExactMarginResult; blockedStrikes?: string[]; journalEntries?: JournalEntry[]; saved?: number; overlay?: Record<string, unknown>; autoOpen?: AutoOpenStatus; scanner?: ScannerStatus; aiStatus?: AiStatus; aiResult?: AiResult }
+  | { ok: true; fetched?: boolean; url?: string; message?: string; chainCount?: number; contractCount?: number; margin?: ExactMarginResult; blockedStrikes?: string[]; journalEntries?: JournalEntry[]; saved?: number; overlay?: Record<string, unknown>; autoOpen?: AutoOpenStatus; scanner?: ScannerStatus; aiStatus?: AiStatus; aiResult?: AiResult }
   | { ok: false; error: string; fallbackUrl?: string; scanner?: ScannerStatus; aiStatus?: AiStatus }
 ) & { aiStatus?: AiStatus; aiResult?: AiResult; message?: string };
 
@@ -154,10 +156,11 @@ export type AiPortMessage =
 
 export type AiPortEvent =
   | { type: 'AI_TOKEN'; requestId: string; delta: string; text: string }
-  | { type: 'AI_DONE'; requestId: string; result: AiResult }
-  | { type: 'AI_ERROR'; requestId: string; error: string };
+  | { type: 'AI_DONE'; requestId: string; result: AiResult; status?: AiStatus }
+  | { type: 'AI_ERROR'; requestId: string; error: string; status?: AiStatus };
 
 export interface PortBroadcastMessage {
   type: 'STATE_UPDATE';
   state: HubStateSnapshot;
+  scanner?: ScannerStatus;
 }

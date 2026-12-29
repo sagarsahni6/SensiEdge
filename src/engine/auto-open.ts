@@ -94,7 +94,15 @@ export function buildAutoOpenUrl(
   } catch {
     return null;
   }
-  if (base.protocol !== 'https:' || !SENSIBULL_HOSTS.has(base.hostname)) return null;
+  if (
+    base.protocol !== 'https:' ||
+    base.username ||
+    base.password ||
+    base.port ||
+    !SENSIBULL_HOSTS.has(base.hostname)
+  ) {
+    return null;
+  }
   const url = new URL(PAGE_PATHS[kind], base.origin);
   url.searchParams.set('tradingsymbol', sym);
   return url.toString();
@@ -114,7 +122,15 @@ export function parseSensibullTabUrl(rawUrl: string | undefined | null): ParsedS
   } catch {
     return null;
   }
-  if (url.protocol !== 'https:' || !SENSIBULL_HOSTS.has(url.hostname)) return null;
+  if (
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.port ||
+    !SENSIBULL_HOSTS.has(url.hostname)
+  ) {
+    return null;
+  }
   const path = url.pathname.replace(/\/+$/, '') || '/';
   const symbol = sanitizeSymbol(
     url.searchParams.get('tradingsymbol') ??
@@ -138,7 +154,6 @@ export function isAllowedAutoOpenUrl(rawUrl: string): boolean {
   const expectedPath = PAGE_PATHS[parsed.kind];
   if (parsed.kind === 'open-interest') {
     if (url.pathname !== '/open-interest' && url.pathname !== expectedPath) return false;
-  } else if (false) {
   } else if (url.pathname !== expectedPath) {
     return false;
   }

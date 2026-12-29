@@ -17,7 +17,7 @@ import {
  * sum display, presets/reset. Changes persist and instantly re-rank
  * cached opportunities (see DashboardView rerank effect).
  */
-export function WeightsEditor({ compact = false }: { compact?: boolean }) {
+export function WeightsEditor({ compact = false, idPrefix = 'weight' }: { compact?: boolean; idPrefix?: string }) {
   const weights = useAppStore((s) => s.filters.weights);
   const updateWeights = useAppStore((s) => s.updateWeights);
   const [drafts, setDrafts] = useState<Record<WeightKey, string>>(() =>
@@ -29,6 +29,7 @@ export function WeightsEditor({ compact = false }: { compact?: boolean }) {
     setDrafts(
       Object.fromEntries(WEIGHT_KEYS.map((k) => [k, String(weights[k])])) as Record<WeightKey, string>,
     );
+    setErrors({});
   }, [weights]);
 
   const normalized = normalizeWeights(weights);
@@ -64,7 +65,7 @@ export function WeightsEditor({ compact = false }: { compact?: boolean }) {
       </div>
       <div className="weights-grid" style={compact ? { gridTemplateColumns: '1fr' } : undefined}>
         {WEIGHT_KEYS.map((key) => {
-          const inputId = `weight-${key}`;
+          const inputId = `${idPrefix}-${key}`;
           return (
             <div key={key} className="weight-row">
               <div className="weight-row-head">

@@ -19,14 +19,19 @@ function pickClosestDeltaStrike(
       bestIv = iv * 100;
     }
   }
-  return bestIv;
+  return bestDiff <= 0.12 ? bestIv : null;
 }
 
 export function analyzeMarketBias(
   market: UnderlyingMarketState,
   primaryExpiry?: string | null,
 ): MarketBiasReport {
-  const exp = primaryExpiry ?? market.selectedExpiry ?? Object.keys(market.chains).sort()[0];
+  const exp =
+    primaryExpiry && market.chains[primaryExpiry]
+      ? primaryExpiry
+      : market.selectedExpiry && market.chains[market.selectedExpiry]
+        ? market.selectedExpiry
+        : Object.keys(market.chains).sort()[0];
   const chain = exp ? market.chains[exp] : undefined;
   const spot = market.spotPrice?.value ?? chain?.futurePrice ?? 0;
 
@@ -144,7 +149,10 @@ export function analyzeMarketBias(
     signals.push({
       label: 'Fut Buildup',
       value: futuresBuildup.replace(/_/g, ' '),
-      lean: bullPts > bearPts ? 'BULL' : 'BEAR',
+      lean:
+        futuresBuildup === 'LONG_BUILDUP' || futuresBuildup === 'SHORT_COVERING'
+          ? 'BULL'
+          : 'BEAR',
     });
   }
 

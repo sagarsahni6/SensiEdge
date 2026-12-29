@@ -48,6 +48,7 @@ export function evaluatePortfolioPnlAt(
   pricing: PricingConfig,
   ivShiftPts = 0,
   smilesByExpiry?: Record<string, ExpiryVolSmile>,
+  nowMs?: number,
 ): number {
   const spotRatio = spotRef > 0 ? simSpot / spotRef : 1;
   let total = 0;
@@ -55,7 +56,11 @@ export function evaluatePortfolioPnlAt(
     const qty = signedQty(leg);
     const tRem = computeYearsToExpiry(leg.expiry, evalTimeMs, pricing.dayCountBasis);
     const baseFwd = leg.forwardPrice || spotRef;
-    const legFwd = Math.max(0.01, baseFwd * spotRatio);
+    const tInitial = nowMs !== undefined ? computeYearsToExpiry(leg.expiry, nowMs, pricing.dayCountBasis) : 0;
+    const legFwd =
+      nowMs !== undefined && spotRef > 0 && baseFwd > 0 && tInitial > 0
+        ? Math.max(0.01, simSpot * Math.pow(baseFwd / spotRef, Math.max(0, tRem) / tInitial))
+        : Math.max(0.01, baseFwd * spotRatio);
     let value = 0;
     if (tRem <= 1e-7) {
       // Cash-settled options settle on spot: intrinsic uses simSpot, not the
@@ -98,6 +103,7 @@ function evaluatePortfolioGreeksAt(
   pricing: PricingConfig,
   ivShiftPts: number,
   smilesByExpiry?: Record<string, ExpiryVolSmile>,
+  nowMs?: number,
 ): GreekCurvePoint {
   const spotRatio = spotRef > 0 ? simSpot / spotRef : 1;
   let delta = 0;
@@ -111,7 +117,11 @@ function evaluatePortfolioGreeksAt(
     const sq = signedQty(leg);
     const tRem = Math.max(0, computeYearsToExpiry(leg.expiry, evalTimeMs, pricing.dayCountBasis));
     const baseFwd = leg.forwardPrice || spotRef;
-    const legFwd = Math.max(0.01, baseFwd * spotRatio);
+    const tInitial = nowMs !== undefined ? computeYearsToExpiry(leg.expiry, nowMs, pricing.dayCountBasis) : 0;
+    const legFwd =
+      nowMs !== undefined && spotRef > 0 && baseFwd > 0 && tInitial > 0
+        ? Math.max(0.01, simSpot * Math.pow(baseFwd / spotRef, Math.max(0, tRem) / tInitial))
+        : Math.max(0.01, baseFwd * spotRatio);
     const smile = smilesByExpiry?.[leg.expiry];
     const ivAdj = queryVolAtScenario(
       Math.max(0.01, sanitizeIv(leg.iv) ?? 0.14),
@@ -158,21 +168,24 @@ export function findBreakevens(points: Array<{ spot: number; pnl: number }>): nu
       bes.push(rounded);
     }
   };
-  for (let i = 1; i < points.length; i++) {
-    const p0 = points[i - 1];
-    const p1 = points[i];
-    if (Math.abs(p0.pnl) < 1e-6 && Math.abs(p1.pnl) < 1e-6) continue;
-    if (Math.abs(p1.pnl) < 1e-6) {
-      const next = points[i + 1];
-      if ((p0.pnl < 0 && next && next.pnl > 0) || (p0.pnl > 0 && next && next.pnl < 0)) {
-        pushBe(p1.spot);
+  let lastNonZeroIdx = -1;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (Math.abs(p.pnl) < 1e-6) continue;
+    if (lastNonZeroIdx >= 0) {
+      const prev = points[lastNonZeroIdx];
+      if ((prev.pnl < 0 && p.pnl > 0) || (prev.pnl > 0 && p.pnl < 0)) {
+        if (i - lastNonZeroIdx === 1) {
+          const frac = Math.abs(prev.pnl) / (Math.abs(prev.pnl) + Math.abs(p.pnl));
+          pushBe(prev.spot + frac * (p.spot - prev.spot));
+        } else {
+          // Flat zero plateau between prev and p: report its midpoint.
+          const midSpot = 0.5 * (points[lastNonZeroIdx + 1].spot + points[i - 1].spot);
+          pushBe(midSpot);
+        }
       }
-      continue;
     }
-    if ((p0.pnl < 0 && p1.pnl > 0) || (p0.pnl > 0 && p1.pnl < 0)) {
-      const frac = Math.abs(p0.pnl) / (Math.abs(p0.pnl) + Math.abs(p1.pnl));
-      pushBe(p0.spot + frac * (p1.spot - p0.spot));
-    }
+    lastNonZeroIdx = i;
   }
   return bes;
 }
@@ -339,8 +352,8 @@ export function analyzeStrategy(
   // it is labelled ASSUMED everywhere it surfaces, never presented as data.
   const atmIv = marketAtmIv ?? legIv ?? 0.14;
   const anyAssumedIv =
-    marketAtmIv === null &&
-    (legIv === null || legs.some((l) => l.ivSource === 'ASSUMED' || l.ivSource === 'UNAVAILABLE'));
+    (marketAtmIv === null && legIv === null) ||
+    legs.some((l) => l.ivSource === 'ASSUMED' || l.ivSource === 'UNAVAILABLE');
   const ivSource: StrategyAnalytics['ivSource'] =
     legs.length === 0 ? 'UNAVAILABLE' : anyAssumedIv ? 'ASSUMED' : 'MARKET';
   const sigma = Math.max(0.05, Math.min(2.0, atmIv));
@@ -358,9 +371,9 @@ export function analyzeStrategy(
 
   for (let i = 0; i <= nPts; i++) {
     const spot = lowBound + ((highBound - lowBound) * i) / nPts;
-    const expiryGross = evaluatePortfolioPnlAt(legs, spot, safeSpot, evalExpiryMs, pricing, 0, smiles);
-    const t0Gross = evaluatePortfolioPnlAt(legs, spot, safeSpot, nowMs, pricing, 0, smiles);
-    const targetGross = evaluatePortfolioPnlAt(legs, spot, safeSpot, targetDateMs, pricing, targetIvShiftPts, smiles);
+    const expiryGross = evaluatePortfolioPnlAt(legs, spot, safeSpot, evalExpiryMs, pricing, 0, smiles, nowMs);
+    const t0Gross = evaluatePortfolioPnlAt(legs, spot, safeSpot, nowMs, pricing, 0, smiles, nowMs);
+    const targetGross = evaluatePortfolioPnlAt(legs, spot, safeSpot, targetDateMs, pricing, targetIvShiftPts, smiles, nowMs);
     curve.push({
       spot: Math.round(spot * 100) / 100,
       expiryGross,
@@ -369,7 +382,7 @@ export function analyzeStrategy(
       targetNet: targetGross - charges.total,
     });
     if (!opts?.skipGreekCurve && i % 2 === 0) {
-      greekCurves.push(evaluatePortfolioGreeksAt(legs, spot, safeSpot, targetDateMs, pricing, targetIvShiftPts, smiles));
+      greekCurves.push(evaluatePortfolioGreeksAt(legs, spot, safeSpot, targetDateMs, pricing, targetIvShiftPts, smiles, nowMs));
     }
   }
 
@@ -382,7 +395,7 @@ export function analyzeStrategy(
   const denseSorted = Array.from(sampleSpots).sort((a, b) => a - b);
   const exactPts = denseSorted.map((s) => ({
     spot: s,
-    pnl: evaluatePortfolioPnlAt(legs, s, safeSpot, evalExpiryMs, pricing, 0, smiles) - charges.total,
+    pnl: evaluatePortfolioPnlAt(legs, s, safeSpot, evalExpiryMs, pricing, 0, smiles, nowMs) - charges.total,
   }));
 
   // Structural extremes: as spot -> infinity the P&L slope at any expiry
@@ -411,7 +424,7 @@ export function analyzeStrategy(
   let maxPnl = -Infinity;
   let minPnl = Infinity;
   for (const s of extremeSpots) {
-    const pnl = evaluatePortfolioPnlAt(legs, s, safeSpot, evalExpiryMs, pricing, 0, smiles) - charges.total;
+    const pnl = evaluatePortfolioPnlAt(legs, s, safeSpot, evalExpiryMs, pricing, 0, smiles, nowMs) - charges.total;
     if (pnl > maxPnl) maxPnl = pnl;
     if (pnl < minPnl) minPnl = pnl;
   }
@@ -427,7 +440,7 @@ export function analyzeStrategy(
   for (let i = 0; i < lognDist.gridSpots.length; i++) {
     const s = lognDist.gridSpots[i];
     const p = lognDist.probs[i];
-    const pnl = evaluatePortfolioPnlAt(legs, s, safeSpot, evalExpiryMs, pricing, 0, smiles) - charges.total;
+    const pnl = evaluatePortfolioPnlAt(legs, s, safeSpot, evalExpiryMs, pricing, 0, smiles, nowMs) - charges.total;
     if (pnl > 0) lognPopProb += p;
     lognEv += pnl * p;
   }
@@ -445,7 +458,7 @@ export function analyzeStrategy(
       const s = impDist.gridSpots[i];
       const p = impDist.probs[i];
       if (p <= 0) continue;
-      const pnl = evaluatePortfolioPnlAt(legs, s, safeSpot, evalExpiryMs, pricing, 0, smiles) - charges.total;
+      const pnl = evaluatePortfolioPnlAt(legs, s, safeSpot, evalExpiryMs, pricing, 0, smiles, nowMs) - charges.total;
       if (pnl > 0) pdfPopProb += p;
       pdfEv += pnl * p;
     }

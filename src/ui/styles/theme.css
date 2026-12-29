@@ -440,6 +440,7 @@ summary:focus-visible,
   flex-direction: column;
   gap: 10px;
   padding-right: 2px;
+  padding-bottom: 56px;
   scroll-padding-top: 12px;
 }
 

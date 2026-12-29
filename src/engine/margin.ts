@@ -147,24 +147,36 @@ export function estimateStrategyMargin(
       label = 'Net-credit defined structure: width minus credit plus residual buffer (estimate).';
     }
   } else if (!singleExpiry && !unlimitedLoss) {
-    // Calendar/diagonal: debit plus adverse width between short/long strikes.
+    // Calendar/diagonal: debit plus adverse width between short/long strikes,
+    // consuming each far long leg's remaining quantity once; include nakedTailReq
+    // so reverse put calendars / put ratio calendars never estimate zero margin.
     let adverseWidth = 0;
-    for (const short of legs.filter((l) => l.action === 'SELL')) {
-      const hedge = legs.find(
-        (l) => l.action === 'BUY' && l.optionType === short.optionType && l.expiry > short.expiry,
-      );
-      if (hedge) {
-        const width =
-          short.optionType === 'CE'
-            ? Math.max(0, hedge.strike - short.strike)
-            : Math.max(0, short.strike - hedge.strike);
-        adverseWidth += width * Math.min(short.lots, hedge.lots) * short.lotSize;
+    for (const type of ['CE', 'PE'] as const) {
+      const farLongs = legs
+        .filter((l) => l.action === 'BUY' && l.optionType === type)
+        .map((l) => ({ expiry: l.expiry, strike: l.strike, remQty: l.lots * l.lotSize }));
+      for (const short of legs.filter((l) => l.action === 'SELL' && l.optionType === type)) {
+        let shortRem = short.lots * short.lotSize;
+        for (const hedge of farLongs) {
+          if (shortRem <= 0) break;
+          if (hedge.remQty <= 0 || hedge.expiry <= short.expiry) continue;
+          const matched = Math.min(shortRem, hedge.remQty);
+          const width =
+            type === 'CE'
+              ? Math.max(0, hedge.strike - short.strike)
+              : Math.max(0, short.strike - hedge.strike);
+          adverseWidth += width * matched;
+          shortRem -= matched;
+          hedge.remQty -= matched;
+        }
       }
     }
     // Scenario loss already contains the adverse width; adding both
-    // would double-count. Capital is the larger of the two views.
-    estimated = Math.max(netDebit + adverseWidth - netCredit, scenarioLoss, netDebit);
-    label = 'Calendar/diagonal capital estimate: net debit plus adverse strike width (far leg valued conservatively).';
+    // would double-count. Capital is the larger of the views (incl. naked tail).
+    estimated = Math.max(netDebit + adverseWidth - netCredit, scenarioLoss, netDebit, nakedTailReq);
+    label = nakedTailReq > 0
+      ? 'Multi-expiry book with uncovered short tail: SPAN+ELM tail estimate applied.'
+      : 'Calendar/diagonal capital estimate: net debit plus adverse strike width (far leg valued conservatively).';
   } else {
     estimated = Math.max(netDebit, scenarioLoss, nakedTailReq);
     label = 'Undefined-risk margin estimate: SPAN+ELM scenario loss / naked tail (estimate, not exchange margin).';

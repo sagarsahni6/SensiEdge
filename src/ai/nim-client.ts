@@ -19,17 +19,27 @@ export interface NimCompletion {
 type FetchImpl = typeof fetch;
 
 export function stripReasoningTrace(text: string): string {
-  let out = text;
-  const close = out.lastIndexOf('</think>');
-  if (close >= 0) out = out.slice(close + '</think>'.length);
-  return out.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  // Remove paired <think>...</think> blocks case-insensitively, then strip any trailing unclosed <think> block.
+  let out = text.replace(/<think>[\s\S]*?<\/think>/gi, '');
+  const unmatchedClose = out.search(/<\/think>/i);
+  if (unmatchedClose >= 0) {
+    // Only strip leading reasoning when an earlier close tag precedes the body (no matching open tag left).
+    const openBefore = out.slice(0, unmatchedClose).search(/<think>/i);
+    if (openBefore < 0) {
+      out = out.slice(unmatchedClose + '</think>'.length);
+    }
+  }
+  out = out.replace(/<think>[\s\S]*$/i, '');
+  return out.trim();
 }
 
 export function parseRetryAfter(value: string | null, nowMs = Date.now()): number | undefined {
   if (!value) return undefined;
-  const seconds = Number(value);
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
   if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
-  const date = Date.parse(value);
+  const date = Date.parse(trimmed);
   if (Number.isFinite(date)) return Math.max(0, date - nowMs);
   return undefined;
 }
@@ -88,22 +98,61 @@ export function parseSseBuffer(buffer: string): { payloads: string[]; remainder:
   const payloads: string[] = [];
   for (const part of parts) {
     for (const line of part.split(/\r?\n/)) {
-      if (line.startsWith('data:')) payloads.push(line.slice(5).trim());
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith('data:')) payloads.push(trimmed.slice(5).trim());
     }
   }
   return { payloads, remainder };
 }
 
-export function deltaFromStreamPayload(payload: string): { delta: string; usage?: AiUsage; model?: string } {
+function extractTextContent(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          const obj = item as Record<string, unknown>;
+          return typeof obj.text === 'string' ? obj.text : '';
+        }
+        return '';
+      })
+      .join('');
+  }
+  return '';
+}
+
+export function deltaFromStreamPayload(payload: string): {
+  delta: string;
+  reasoning?: string;
+  finishReason?: string;
+  usage?: AiUsage;
+  model?: string;
+  error?: string;
+} {
   if (!payload || payload === '[DONE]') return { delta: '' };
   try {
     const parsed = JSON.parse(payload) as Record<string, unknown>;
+    if (parsed.error && typeof parsed.error === 'object') {
+      const errObj = parsed.error as Record<string, unknown>;
+      const msg = typeof errObj.message === 'string' ? errObj.message : 'NVIDIA stream error.';
+      return { delta: '', error: redactSecrets(msg).slice(0, 300) };
+    }
+    if (typeof parsed.error === 'string' && parsed.error.trim()) {
+      return { delta: '', error: redactSecrets(parsed.error).slice(0, 300) };
+    }
     const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
     const first = (choices[0] ?? {}) as Record<string, unknown>;
     const deltaObj = (first.delta ?? first.message ?? {}) as Record<string, unknown>;
-    const content = typeof deltaObj.content === 'string' ? deltaObj.content : '';
+    const content = extractTextContent(deltaObj.content);
+    const reasoning =
+      extractTextContent(deltaObj.reasoning_content) ||
+      extractTextContent(deltaObj.reasoning);
+    const finishReason = typeof first.finish_reason === 'string' ? first.finish_reason : undefined;
     return {
       delta: content,
+      reasoning: reasoning || undefined,
+      finishReason,
       usage: usageFrom(parsed.usage),
       model: typeof parsed.model === 'string' ? parsed.model : undefined,
     };
@@ -113,6 +162,7 @@ export function deltaFromStreamPayload(payload: string): { delta: string; usage?
 }
 
 export async function nimChatCompletion(opts: NimRequestOptions): Promise<NimCompletion> {
+  if (opts.signal?.aborted) throw new AiError('aborted', 'AI request cancelled.');
   const fetchImpl = opts.fetchImpl ?? fetch;
   const controller = new AbortController();
   let timedOut = false;
@@ -144,15 +194,38 @@ export async function nimChatCompletion(opts: NimRequestOptions): Promise<NimCom
     });
     if (!response.ok) throw await errorFromResponse(response);
 
-    if (!streaming) {
-      const parsed = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    const isJsonReply = !streaming || (contentType.includes('application/json') && !contentType.includes('event-stream'));
+
+    if (isJsonReply) {
+      let parsed: Record<string, unknown> | null = null;
+      try {
+        parsed = (await response.json()) as Record<string, unknown> | null;
+      } catch (jsonErr) {
+        if (timedOut || controller.signal.aborted) throw jsonErr;
+        parsed = null;
+      }
       const choices = parsed && Array.isArray(parsed.choices) ? parsed.choices : [];
       const first = (choices[0] ?? {}) as Record<string, unknown>;
       const message = (first.message ?? {}) as Record<string, unknown>;
-      const content = typeof message.content === 'string' ? message.content : '';
-      if (!content.trim()) throw new AiError('invalid_response', 'NVIDIA returned an empty completion.');
+      const rawContent = extractTextContent(message.content);
+      const rawReasoning =
+        extractTextContent(message.reasoning_content) ||
+        extractTextContent(message.reasoning);
+      const finishReason = typeof first.finish_reason === 'string' ? first.finish_reason : '';
+      const text = stripReasoningTrace(rawContent);
+      if (!text) {
+        if (rawReasoning || /<think>/i.test(rawContent)) {
+          throw new AiError(
+            'invalid_response',
+            `NVIDIA returned reasoning tokens only without final output${finishReason ? ` (finish_reason=${finishReason})` : ''}.`,
+          );
+        }
+        throw new AiError('invalid_response', 'NVIDIA returned an empty completion.');
+      }
+      if (streaming) opts.onToken?.(text, text);
       return {
-        text: stripReasoningTrace(content),
+        text,
         model: typeof parsed?.model === 'string' ? parsed.model : opts.model,
         usage: usageFrom(parsed?.usage),
       };
@@ -163,34 +236,63 @@ export async function nimChatCompletion(opts: NimRequestOptions): Promise<NimCom
     const decoder = new TextDecoder();
     let buffer = '';
     let full = '';
+    let reasoningChars = 0;
+    let finishReason = '';
+    let sawPayload = 0;
     let usage: AiUsage | undefined;
     let model = opts.model;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const parsedBuffer = parseSseBuffer(buffer);
-      buffer = parsedBuffer.remainder;
-      for (const payload of parsedBuffer.payloads) {
-        const part = deltaFromStreamPayload(payload);
-        if (part.usage) usage = part.usage;
-        if (part.model) model = part.model;
-        if (part.delta) {
-          full += part.delta;
-          opts.onToken?.(part.delta, stripReasoningTrace(full));
+    let completed = false;
+    const consumePayload = (payload: string) => {
+      if (!payload || payload === '[DONE]') return;
+      sawPayload += 1;
+      const part = deltaFromStreamPayload(payload);
+      if (part.error) throw new AiError('server', part.error);
+      if (part.usage) usage = part.usage;
+      if (part.model) model = part.model;
+      if (part.finishReason) finishReason = part.finishReason;
+      if (part.reasoning) reasoningChars += part.reasoning.length;
+      if (part.delta) {
+        full += part.delta;
+        const cleaned = stripReasoningTrace(full);
+        if (cleaned) opts.onToken?.(part.delta, cleaned);
+      }
+    };
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          completed = true;
+          buffer += decoder.decode();
+          break;
         }
+        buffer += decoder.decode(value, { stream: true });
+        const parsedBuffer = parseSseBuffer(buffer);
+        buffer = parsedBuffer.remainder;
+        for (const payload of parsedBuffer.payloads) consumePayload(payload);
       }
-    }
-    if (buffer.trim()) {
-      const { payloads } = parseSseBuffer(`${buffer}\n\n`);
-      for (const payload of payloads) {
-        const part = deltaFromStreamPayload(payload);
-        if (part.usage) usage = part.usage;
-        if (part.delta) full += part.delta;
+      if (buffer.trim()) {
+        const { payloads } = parseSseBuffer(`${buffer}\n\n`);
+        for (const payload of payloads) consumePayload(payload);
       }
+    } finally {
+      if (!completed) await reader.cancel().catch(() => {});
+      try { reader.releaseLock(); } catch { /* ignore */ }
     }
     const text = stripReasoningTrace(full);
-    if (!text) throw new AiError('invalid_response', 'NVIDIA returned an empty streamed completion.');
+    if (!text) {
+      if (reasoningChars > 0 || /<think>/i.test(full)) {
+        throw new AiError(
+          'invalid_response',
+          finishReason === 'length'
+            ? `NVIDIA spent max_tokens (${opts.maxTokens ?? 1200}) on reasoning without emitting final output.`
+            : 'NVIDIA returned reasoning tokens only without final output.',
+        );
+      }
+      throw new AiError(
+        'invalid_response',
+        `NVIDIA returned an empty streamed completion (chunks=${sawPayload}${finishReason ? `, finish_reason=${finishReason}` : ''}).`,
+      );
+    }
     return { text, model, usage };
   } catch (err) {
     throw mapFetchError(err, timedOut);

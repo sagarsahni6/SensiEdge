@@ -129,7 +129,7 @@ export function decodeQuotePacket(buf: ArrayBuffer): DecodedWsQuote | null {
     const tsSec = view.getInt32(28, false);
     return {
       tradable,
-      mode: 'full',
+      mode: 'ltp',
       instrumentToken: token,
       tickSize,
       lastPrice,
@@ -224,6 +224,7 @@ async function decompressBytes(bytes: Uint8Array): Promise<Uint8Array> {
     total += value.byteLength;
     if (total > MAX_DECOMPRESSED_BYTES) {
       await reader.cancel().catch(() => {});
+      await writer.abort().catch(() => {});
       throw new Error('Decompressed WS frame exceeds size cap');
     }
     chunks.push(value);
@@ -264,6 +265,7 @@ export async function decodeSensibullWsFrame(buf: ArrayBuffer): Promise<DecodedW
     const expiryDate = new Date(`${expiry}T00:00:00Z`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(expiry) || !Number.isFinite(expiryDate.getTime()) || expiryDate.toISOString().slice(0,10) !== expiry) return null;
     const raw = await decodeCompressedJson<Record<string, unknown>>(new Uint8Array(body.slice(12)));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const rawChain = raw.chain && typeof raw.chain === 'object' ? (raw.chain as Record<string, unknown>) : {};
     const chain: Record<string, DecodedWsOptionChainEntry> = {};
     for (const [strikeKey, entryRaw] of Object.entries(rawChain)) {

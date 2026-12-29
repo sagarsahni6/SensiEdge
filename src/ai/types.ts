@@ -308,8 +308,19 @@ const SECRET_PREFIX = ['nv', 'api', '-'].join('');
 
 export function redactSecrets(text: string): string {
   return text
-    .replace(new RegExp(`${SECRET_PREFIX}[A-Za-z0-9._-]+`, 'g'), '[redacted NVIDIA key]')
-    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]');
+    .replace(new RegExp(`${SECRET_PREFIX}[A-Za-z0-9._-]+`, 'gi'), '[redacted NVIDIA key]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]');
+}
+
+function stripVolatileFields(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(stripVolatileFields);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (k === 'data_age_sec' || k === 'last_updated_at') continue;
+    out[k] = stripVolatileFields(v);
+  }
+  return out;
 }
 
 export function stableStringify(value: unknown): string {
@@ -323,7 +334,8 @@ export function snapshotHash(snapshot: AiSnapshot): string {
   const input = stableStringify({
     feature: snapshot.feature,
     title: snapshot.title,
-    data: snapshot.data,
+    stale: snapshot.stale,
+    data: stripVolatileFields(snapshot.data),
     numericFacts: snapshot.numericFacts,
     untrustedText: snapshot.untrustedText ?? '',
     question: snapshot.question ?? '',

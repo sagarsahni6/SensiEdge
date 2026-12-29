@@ -29,7 +29,10 @@ export function normalizeSymbol(raw: string | null | undefined): string {
     .replace(/[^A-Z0-9&-]/g, '');
   if (!cleaned) return '';
   if (cleaned === 'NIFTY50' || cleaned === 'NIFTY_50') return 'NIFTY';
-  if (cleaned === 'BANKNIFTYINDEX') return 'BANKNIFTY';
+  if (cleaned === 'NIFTYBANK' || cleaned === 'BANKNIFTYINDEX') return 'BANKNIFTY';
+  if (cleaned === 'NIFTYFINSERVICE') return 'FINNIFTY';
+  if (cleaned === 'NIFTYMIDSELECT') return 'MIDCPNIFTY';
+  if (cleaned === 'NIFTYNEXT50') return 'NIFTYNXT50';
   return cleaned;
 }
 
@@ -60,11 +63,11 @@ export function parseCompactNumber(raw: string | null | undefined): number | nul
   if (!cleaned || cleaned === '-' || cleaned === '--' || cleaned === 'NA' || cleaned === 'N/A') {
     return null;
   }
-  const m = cleaned.match(/^([+-]?\d+(?:\.\d+)?)(cr|l|lakh|lakhs|k|m|%)?/i);
+  const m = cleaned.match(/^([+-]?\d+(?:\.\d+)?)(?:(cr|lakhs|lakh|l|k|m)(?![a-z])|(%))?/i);
   if (!m) return null;
   const num = Number(m[1]);
   if (!Number.isFinite(num)) return null;
-  const suffix = (m[2] ?? '').toLowerCase();
+  const suffix = (m[2] ?? m[3] ?? '').toLowerCase();
   if (suffix === 'cr') return num * 1e7;
   if (suffix === 'l' || suffix === 'lakh' || suffix === 'lakhs') return num * 1e5;
   if (suffix === 'k') return num * 1e3;
@@ -116,6 +119,14 @@ export function parseSensibullExpiry(raw: string | null | undefined, refDate = n
     if (refUtc.getTime() - candidate.getTime() > 45 * 86400_000) {
       year += 1;
     }
+  }
+  const candidate = new Date(Date.UTC(year, mon, day));
+  if (
+    candidate.getUTCFullYear() !== year ||
+    candidate.getUTCMonth() !== mon ||
+    candidate.getUTCDate() !== day
+  ) {
+    return null;
   }
   const mm = String(mon + 1).padStart(2, '0');
   const dd = String(day).padStart(2, '0');
@@ -210,7 +221,7 @@ export function parseSpotHeader(doc: Document, fallbackSymbol?: string): {
   let headerEl: Element | null = infoBtn?.parentElement ?? null;
   for (let i = 0; i < 4 && headerEl; i++) {
     const txt = (headerEl.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
-    const m = txt.match(/\b([A-Z][A-Z0-9&-]{1,18})\s+(\d{2,6}(?:\.\d{1,2})?)\s*([+-]?\d+(?:\.\d+)?%)/);
+    const m = txt.match(/\b([A-Z][A-Z0-9&-]{1,18})\s+(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d{2,6}(?:\.\d{1,2})?)\s*([+-]?\d+(?:\.\d+)?%)/);
     if (m) {
       underlying = normalizeSymbol(m[1]);
       spot = parseCompactNumber(m[2]);
@@ -223,7 +234,9 @@ export function parseSpotHeader(doc: Document, fallbackSymbol?: string): {
   // Fallback scan in main page container
   if (spot === null) {
     const bodyText = (doc.body?.textContent ?? '').slice(0, 4000).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ');
-    const symRe = new RegExp(`\\b(${underlying}|NIFTY|BANKNIFTY|FINNIFTY|MIDCPNIFTY|SENSEX)\\s+(\\d{3,6}(?:\\.\\d{1,2})?)\\s*([+-]?\\d+(?:\\.\\d+)?%)`);
+    const escapedUnderlying = underlying ? underlying.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+    const symbols = [escapedUnderlying, 'NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY', 'SENSEX'].filter(Boolean);
+    const symRe = new RegExp(`\\b(${symbols.join('|')})\\s+(\\d{1,3}(?:,\\d{3})*(?:\\.\\d{1,2})?|\\d{3,6}(?:\\.\\d{1,2})?)\\s*([+-]?\\d+(?:\\.\\d+)?%)`);
     const m = bodyText.match(symRe);
     if (m) {
       underlying = normalizeSymbol(m[1]);

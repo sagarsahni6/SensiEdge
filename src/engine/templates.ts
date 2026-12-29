@@ -161,7 +161,7 @@ export function enumerateCandidates(
     // call-spread width. Checked and labelled, never assumed.
     if (family === 'jade_lizard' || family === 'reverse_jade_lizard') {
       const perUnitCredit = legs.reduce(
-        (sum, l) => sum + (l.action === 'SELL' ? l.entryPrice : -l.entryPrice) * l.lots,
+        (sum, l) => sum + (l.action === 'SELL' ? l.entryPrice : -l.entryPrice),
         0,
       );
       const spreadLegs = legs.filter((l) =>

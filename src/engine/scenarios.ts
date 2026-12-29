@@ -15,7 +15,8 @@ export function buildScenarioMatrix(
   chainsByExpiry?: Record<string, ExpiryChainData>,
 ): ScenarioMatrix {
   const charges = calculateStrategyCharges(legs, chargesCfg);
-  const evalMs = Math.max(Date.now(), Date.parse(`${targetDateIso}T10:00:00Z`) || Date.now());
+  const nowMs = Date.now();
+  const evalMs = Math.max(nowMs, Date.parse(`${targetDateIso}T10:00:00Z`) || nowMs);
   const spotPrices = spotShiftsPct.map((pct) => Math.round(spotRef * (1 + pct / 100) * 100) / 100);
   const smiles: Record<string, ExpiryVolSmile> = {};
   if (chainsByExpiry) {
@@ -27,7 +28,7 @@ export function buildScenarioMatrix(
   }
   const cells = ivShiftsPts.map((ivShift) =>
     spotPrices.map(
-      (s) => evaluatePortfolioPnlAt(legs, s, spotRef, evalMs, pricing, ivShift, smiles) - charges.total,
+      (s) => evaluatePortfolioPnlAt(legs, s, spotRef, evalMs, pricing, ivShift, smiles, nowMs) - charges.total,
     ),
   );
   return {

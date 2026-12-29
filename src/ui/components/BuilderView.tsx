@@ -112,11 +112,13 @@ export function BuilderView() {
   const spotRef = market.spotPrice?.value ?? chain.futurePrice;
   const fwdRef = chain.futurePrice || spotRef;
 
+  const activeLegs = builderLegs.filter((l) => l.underlying.toUpperCase() === market.underlying.toUpperCase());
   const analytics =
-    builderLegs.length > 0
-      ? analyzeStrategy(builderLegs, spotRef, fwdRef, market.isIndex, settings.pricing, settings.charges, settings.margin, {
+    activeLegs.length > 0 && activeLegs.length === builderLegs.length
+      ? analyzeStrategy(activeLegs, spotRef, fwdRef, market.isIndex, settings.pricing, settings.charges, settings.margin, {
           builderExactMargin: market.builderState?.exactMargin,
           atmIvOverride: chain.atmIv,
+          chainsByExpiry: market.chains,
         })
       : null;
 
@@ -170,7 +172,16 @@ export function BuilderView() {
     }
     const adjusted = analyzeStrategy(res.nextLegs, spotRef, fwdRef, market.isIndex, settings.pricing, settings.charges, settings.margin, {
       atmIvOverride: chain.atmIv,
+      chainsByExpiry: market.chains,
     });
+    const baseEstMargin =
+      analytics.margin.source === 'BUILDER' || analytics.margin.source === 'EXACT_V4'
+        ? analyzeStrategy(activeLegs, spotRef, fwdRef, market.isIndex, settings.pricing, settings.charges, settings.margin, {
+            atmIvOverride: chain.atmIv,
+            chainsByExpiry: market.chains,
+            skipGreekCurve: true,
+          }).margin.estimated
+        : analytics.margin.estimated;
     setRollPreview({
       actionLabel: res.label,
       adjustedLegs: res.nextLegs,
@@ -179,7 +190,7 @@ export function BuilderView() {
       deltaShift: adjusted.netGreeks.delta - analytics.netGreeks.delta,
       thetaShift: adjusted.netGreeks.theta - analytics.netGreeks.theta,
       vegaShift: adjusted.netGreeks.vega - analytics.netGreeks.vega,
-      marginShift: (adjusted.margin.estimated ?? 0) - (analytics.margin.estimated ?? 0),
+      marginShift: (adjusted.margin.estimated ?? 0) - (baseEstMargin ?? 0),
       popShift: adjusted.popPct - analytics.popPct,
     });
   };
@@ -223,13 +234,13 @@ export function BuilderView() {
             </select>
           </div>
           <div className="field">
-            <label htmlFor="builder-type-side">Type / Side</label>
+            <label htmlFor="builder-type">Type / Side</label>
             <div style={{ display: 'flex', gap: 3 }}>
-              <select value={newType} onChange={(e) => setNewType(e.target.value as OptionType)} style={{ flex: 1 }}>
+              <select id="builder-type" aria-label="Option type" value={newType} onChange={(e) => setNewType(e.target.value as OptionType)} style={{ flex: 1 }}>
                 <option value="CE">CE</option>
                 <option value="PE">PE</option>
               </select>
-              <select value={newAction} onChange={(e) => setNewAction(e.target.value as ActionSide)} style={{ flex: 1 }}>
+              <select id="builder-side" aria-label="Order side" value={newAction} onChange={(e) => setNewAction(e.target.value as ActionSide)} style={{ flex: 1 }}>
                 <option value="SELL">S</option>
                 <option value="BUY">B</option>
               </select>
@@ -265,11 +276,12 @@ export function BuilderView() {
                     <button
                       className={`tag ${l.action === 'BUY' ? 'bull' : 'bear'}`}
                       style={{ cursor: 'pointer' }}
-                      onClick={() =>
+                      onClick={() => {
+                        setRollPreview(null);
                         setBuilderLegs(
                           builderLegs.map((x) => (x.id === l.id ? { ...x, action: x.action === 'BUY' ? 'SELL' : 'BUY' } : x)),
-                        )
-                      }
+                        );
+                      }}
                       title="Toggle BUY / SELL"
                     >
                       {l.action}

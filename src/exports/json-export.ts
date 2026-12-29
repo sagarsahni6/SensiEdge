@@ -1,5 +1,6 @@
 import type { StrategyExportV1, StrategyFamilyId, StrategyLeg } from '../types/strategy';
 import type { SavedOpportunity, ScoreBreakdown, ScoreWeights } from '../ui/utils/opportunities';
+import { isValidCalendarExpiry } from '../engine/security-validation';
 
 /** v2 export: legs plus metrics/model/timestamp/weights for auditability. */
 export interface StrategyExportV2 {
@@ -79,11 +80,11 @@ export function parseStrategyJson(raw: string): StrategyExportV1 & { metrics?: S
   const legs: StrategyLeg[] = parsed.legs.map((leg, i) => {
     const bad = (why: string) => new Error(`Malformed leg ${i + 1}: ${why}`);
     if (!leg || typeof leg !== 'object') throw bad('not an object');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(leg.expiry ?? ''))) throw bad('expiry must be YYYY-MM-DD');
+    if (!isValidCalendarExpiry(String(leg.expiry ?? ''))) throw bad('expiry must be a valid YYYY-MM-DD date');
     if (!Number.isFinite(leg.strike) || leg.strike <= 0) throw bad('strike must be positive');
     if (leg.optionType !== 'CE' && leg.optionType !== 'PE') throw bad('optionType must be CE or PE');
     if (leg.action !== 'BUY' && leg.action !== 'SELL') throw bad('action must be BUY or SELL');
-    if (!Number.isInteger(leg.lots) || leg.lots < 1 || leg.lots > 10) throw bad('lots must be an integer 1-10');
+    if (!Number.isInteger(leg.lots) || leg.lots < 1 || leg.lots > 4) throw bad('lots must be an integer 1-4');
     if (!Number.isInteger(leg.lotSize) || leg.lotSize < 1 || leg.lotSize > 10_000) throw bad('lotSize out of range');
     if (!Number.isFinite(leg.entryPrice) || leg.entryPrice < 0) throw bad('entryPrice must be >= 0');
     const iv = Number(leg.iv ?? 0);
@@ -109,10 +110,14 @@ export function parseStrategyJson(raw: string): StrategyExportV1 & { metrics?: S
       warnings: Array.isArray(leg.warnings) ? leg.warnings.slice(0, 10).map((w) => String(w).slice(0, 200)) : [],
     };
   });
+  const rootUnderlying = legs[0].underlying;
+  if (legs.some((l) => l.underlying !== rootUnderlying)) {
+    throw new Error('All imported legs must belong to the same underlying.');
+  }
   return {
     schema: 'sensiedge-v1',
     exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),
-    underlying: legs[0].underlying,
+    underlying: rootUnderlying,
     name: String(parsed.name ?? 'Imported Strategy').slice(0, 120),
     family: parsed.family ?? 'custom',
     legs,

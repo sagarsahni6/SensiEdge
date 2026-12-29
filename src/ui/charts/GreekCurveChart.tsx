@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
+import { echarts } from './echarts-setup';
 import type { GreekCurvePoint } from '../../types/strategy';
 
 export type GreekCurveMetric = 'delta' | 'gamma' | 'theta' | 'vega' | 'vanna' | 'charm';
@@ -40,6 +40,7 @@ export function GreekCurveChart({ points, metric, spot, height = 225 }: GreekCur
   useEffect(() => {
     const chart = instRef.current;
     if (!chart || points.length === 0) return;
+    chart.resize();
     const textColor = '#475569';
     const gridColor = '#e2e8f0';
     const spots = points.map((p) => p.spot.toFixed(0));
@@ -62,6 +63,7 @@ export function GreekCurveChart({ points, metric, spot, height = 225 }: GreekCur
         title: { text: meta.label, left: 8, top: 2, textStyle: { color: textColor, fontSize: 10, fontWeight: 700 } },
         tooltip: {
           trigger: 'axis',
+          renderMode: 'richText',
           backgroundColor: '#ffffff',
           borderColor: '#cbd5e1',
           textStyle: { color: '#0f172a', fontSize: 11 },
@@ -106,17 +108,22 @@ export function GreekCurveChart({ points, metric, spot, height = 225 }: GreekCur
     );
   }, [points, metric, spot ]);
 
-  if (points.length === 0) {
-    return (
-      <div role="img" aria-label={`${META[metric].label} curve at spot ${Math.round(spot)}` + ' — no data yet'} className="empty-state" style={{ height, fontSize: 11 }}>
-        No chart data yet.
-      </div>
-    );
-  }
+  const hasData = points.length > 0;
+  const ariaLabel = `${META[metric].label} curve at spot ${Math.round(spot)}`;
   return (
     <div>
-      <div ref={ref} role="img" aria-label={`${META[metric].label} curve at spot ${Math.round(spot)}`} style={{ width: '100%', height }} />
-      <div className="dim" style={{ fontSize: 9.5 }}>{`${META[metric].label} curve at spot ${Math.round(spot)}`}</div>
+      {!hasData && (
+        <div role="img" aria-label={`${ariaLabel} — no data yet`} className="empty-state" style={{ height, fontSize: 11 }}>
+          No chart data yet.
+        </div>
+      )}
+      <div
+        ref={ref}
+        role="img"
+        aria-label={ariaLabel}
+        style={{ width: '100%', height, display: hasData ? 'block' : 'none' }}
+      />
+      {hasData && <div className="dim" style={{ fontSize: 9.5 }}>{ariaLabel}</div>}
     </div>
   );
 }

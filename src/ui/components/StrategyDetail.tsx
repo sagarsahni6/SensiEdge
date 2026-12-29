@@ -28,6 +28,7 @@ export function StrategyDetail() {
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const loadStrategyIntoBuilder = useAppStore((s) => s.loadStrategyIntoBuilder);
   const weights = useAppStore((s) => s.filters.weights);
+  const compareIds = useAppStore((s) => s.compareIds);
   const saveOpportunity = useAppStore((s) => s.saveOpportunity);
   const toggleCompare = useAppStore((s) => s.toggleCompare);
 
@@ -39,7 +40,11 @@ export function StrategyDetail() {
   const [scrubIvShift, setScrubIvShift] = useState<number>(0);
 
   const market = getActiveMarket(hub);
-  const strat = strategies.find((s) => s.id === selectedStrategyId) ?? strategies[0];
+  const rawStrat = strategies.find((s) => s.id === selectedStrategyId) ?? strategies[0];
+  const strat =
+    rawStrat && market && rawStrat.legs.every((l) => l.underlying.toUpperCase() === market.underlying.toUpperCase())
+      ? rawStrat
+      : undefined;
 
   if (!strat || !market) {
     return (
@@ -96,10 +101,12 @@ export function StrategyDetail() {
   const bias = analyzeMarketBias(market, primaryExp);
   const isPinned = pinnedIds.includes(strat.id);
 
+  const chainUpdatedAt = chain?.updatedAt && chain.updatedAt > 0 ? chain.updatedAt : market.lastUpdatedAt;
+
   const handleCopySummary = async () => {
     const res = await copyStrategySummary(strat.name, market.underlying, liveLegs, analytics, strat.rationale, {
       generatedAt: strat.generatedAt,
-      dataUpdatedAt: market.lastUpdatedAt,
+      dataUpdatedAt: chainUpdatedAt,
       weights,
       balancedScore: strat.score.total,
     });
@@ -110,7 +117,7 @@ export function StrategyDetail() {
     if (isBuilding) return;
     setIsBuilding(true);
     try {
-      const opts = { dataUpdatedAt: market.lastUpdatedAt, freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec };
+      const opts = { dataUpdatedAt: chainUpdatedAt, freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec };
       const first = await openInSensibullBuilder(strat.name, market.underlying, liveLegs, analytics, strat.rationale, opts);
       if (first.needsStaleAck) {
         if (window.confirm(`${first.warning}
@@ -130,10 +137,12 @@ Open Sensibull Builder anyway (manual hand-off, no order placed)?`)) {
   const handleFetchExactMargin = () => {
     if (isFetchingMargin) return;
     setIsFetchingMargin(true);
+    const reqStratId = strat.id;
+    const reqSymbol = market.underlying;
     chrome.runtime.sendMessage(
       {
         type: 'FETCH_EXACT_MARGIN',
-        underlying: market.underlying,
+        underlying: reqSymbol,
         legs: liveLegs.map((l) => ({
           tradingsymbol: l.tradingsymbol,
           expiry: l.expiry,
@@ -148,8 +157,12 @@ Open Sensibull Builder anyway (manual hand-off, no order placed)?`)) {
       },
       (resp) => {
         setIsFetchingMargin(false);
+        if (chrome.runtime?.lastError) {
+          setToast(chrome.runtime.lastError.message ?? 'Could not reach extension worker.');
+          return;
+        }
         if (resp?.ok && resp.margin) {
-          setExactMargin(strat.id, resp.margin);
+          setExactMargin(reqStratId, resp.margin);
           setToast(`Exact Exchange Margin: ${fmtInr(resp.margin.total)}`);
         } else {
           setToast(resp?.error ?? 'Could not fetch exact margin.');
@@ -197,6 +210,7 @@ Open Sensibull Builder anyway (manual hand-off, no order placed)?`)) {
             </button>
           </div>
           <select
+            aria-label="Volatility smile dynamics model"
             value={settings.pricing.volModel}
             onChange={(e) => updateSettings({ pricing: { ...settings.pricing, volModel: e.target.value as VolModel } })}
             style={{ fontSize: 10, padding: '1px 5px' }}
@@ -296,7 +310,7 @@ Open Sensibull Builder anyway (manual hand-off, no order placed)?`)) {
           <div className="kpi-tile">
             <span className="kpi-label">ROI / R:R</span>
             <strong>
-              {analytics.romPct !== null ? `${analytics.romPct.toFixed(1)}%` : '—'} /{' '}
+              {(analytics.roiPct ?? analytics.romPct) !== null ? `${(analytics.roiPct ?? analytics.romPct)!.toFixed(1)}%` : '—'} /{' '}
               {analytics.riskReward !== null ? analytics.riskReward.toFixed(2) : analytics.isUnlimitedLoss ? 'Undefined' : '—'}
             </strong>
           </div>
@@ -319,7 +333,7 @@ Open Sensibull Builder anyway (manual hand-off, no order placed)?`)) {
             Δ {analytics.netGreeks.delta.toFixed(2)} • Θ {analytics.netGreeks.theta.toFixed(0)}/d • ν {analytics.netGreeks.vega.toFixed(0)} • Γ {analytics.netGreeks.gamma.toFixed(4)}
           </span>
         </div>
-        <div className="mono" style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 4, marginBottom: 6, fontSize: 10 }}>
+        <div className="mono" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(72px, 1fr))', gap: 4, marginBottom: 6, fontSize: 10 }}>
           <div className="kpi-pill">Vanna <strong>{(analytics.netGreeks.vanna ?? 0).toFixed(2)}</strong></div>
           <div className="kpi-pill">Charm <strong>{(analytics.netGreeks.charm ?? 0).toFixed(2)}</strong></div>
           <div className="kpi-pill">Vomma <strong>{(analytics.netGreeks.vomma ?? 0).toFixed(2)}</strong></div>
@@ -418,8 +432,13 @@ Open Sensibull Builder anyway (manual hand-off, no order placed)?`)) {
           <button
             className="btn"
             onClick={() => {
+              if (compareIds.length >= 4) {
+                setToast('Compare holds at most 4 snapshots. Remove one before adding another.');
+                setActiveTab('compare');
+                return;
+              }
               const row = toOpportunityRow(market.underlying, strat as EnrichedStrategy, weights, {
-                dataUpdatedAt: market.lastUpdatedAt,
+                dataUpdatedAt: chainUpdatedAt,
                 freshnessMaxAgeSec: settings.profit.freshnessMaxAgeSec,
               });
               const snap = snapshotOpportunity(row);

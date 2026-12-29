@@ -1,3 +1,5 @@
+import { isValidCalendarExpiry } from './security-validation';
+
 /**
  * Floating dock / Sensibull-page overlay gating (pure, unit-tested).
  * Overlay runs in isolated world + Shadow DOM; it never trusts page
@@ -40,7 +42,13 @@ export function isSensibullSenderUrl(url: string | undefined | null): boolean {
   if (!url) return false;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === 'https:' && SENSIBULL_HOSTS.has(parsed.hostname);
+    return (
+      parsed.protocol === 'https:' &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port &&
+      SENSIBULL_HOSTS.has(parsed.hostname)
+    );
   } catch {
     return false;
   }
@@ -49,9 +57,13 @@ export function isSensibullSenderUrl(url: string | undefined | null): boolean {
 export interface DockState {
   updatedAt: number;
   verdict: 'HIGH_CONVICTION' | 'MODERATE' | 'NO_TRADE' | null;
+  dataStatus?: string;
   scannerState?: string;
   topOpportunityLabel?: string | null;
   topPickLabel: string | null;
+  topBalancedScore?: number | null;
+  validStrategyCount?: number;
+  builderWarning?: string | null;
   selected: {
     name: string;
     underlying: string;
@@ -91,13 +103,13 @@ export function validateBuilderLegs(legs: unknown): boolean {
     if (!l || typeof l !== 'object') return false;
     const o = l as Record<string, unknown>;
     return (
-      typeof o.expiry === 'string' &&
-      /^\d{4}-\d{2}-\d{2}$/.test(o.expiry) &&
+      isValidCalendarExpiry(o.expiry) &&
       typeof o.strike === 'number' && Number.isFinite(o.strike) && o.strike > 0 &&
       (o.optionType === 'CE' || o.optionType === 'PE') &&
       (o.action === 'BUY' || o.action === 'SELL') &&
       typeof o.lots === 'number' && Number.isInteger(o.lots) && o.lots >= 1 && o.lots <= 4 &&
-      typeof o.lotSize === 'number' && o.lotSize > 0
+      typeof o.lotSize === 'number' && Number.isFinite(o.lotSize) && o.lotSize > 0 &&
+      (o.entryPrice === undefined || (typeof o.entryPrice === 'number' && Number.isFinite(o.entryPrice) && o.entryPrice >= 0))
     );
   });
 }

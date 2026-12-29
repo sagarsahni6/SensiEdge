@@ -107,13 +107,16 @@ export function buildImpliedDistribution(
     };
     return fallback;
   }
-  if (smile.forward > 0 && Math.abs(smile.forward - forward) / forward > 0.01) {
+  if (smile.forward <= 0 || Math.abs(smile.forward - forward) / forward > 0.01) {
     const fallback = buildLognormalDistribution(forward, tYears, fallbackSigma, nSteps);
     fallback.diagnostics = {
       totalMassBeforeNormalization: 1,
       mean: forward,
-      meanDeviationPct: ((smile.forward - forward) / forward) * 100,
-      fallbackReason: 'Smile forward disagrees with pricing forward by >1%; lognormal model used.',
+      meanDeviationPct: smile.forward > 0 ? ((smile.forward - forward) / forward) * 100 : 0,
+      fallbackReason:
+        smile.forward <= 0
+          ? 'Smile forward unavailable or non-positive; lognormal model used.'
+          : 'Smile forward disagrees with pricing forward by >1%; lognormal model used.',
     };
     return fallback;
   }

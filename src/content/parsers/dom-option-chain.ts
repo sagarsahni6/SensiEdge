@@ -2,6 +2,7 @@ import type { ExpiryChainData, IntradayChartMetrics, OptionContract } from '../.
 import type { BridgeIngestEvent } from '../../types/messages';
 import {
   extractExpiryFromUrl,
+  extractSymbolFromUrl,
   formatShortExpiry,
   parseCellNumber,
   parseCompactNumber,
@@ -20,13 +21,15 @@ function classifyHeader(raw: string): ColField | null {
   if (s.includes('delta')) return 'delta';
   if (s.includes('volume') || s === 'vol') return 'volume';
   if (s.includes('oi chg') || s.includes('oi %')) return 'oiChgPct';
+  if (s.includes('oi change') || s === 'call oi' || s === 'put oi') return null;
   if (s.includes('oi')) return 'oi';
   if (s.includes('int val')) return 'intVal';
   if (s === 'bid' || s.startsWith('bid ')) return 'bid';
   if (s === 'offer' || s === 'ask' || s.startsWith('offer ') || s.startsWith('ask ')) return 'ask';
-  if (s === 'ltp' || s.startsWith('ltp ')) return 'ltp';
+  if (s.includes('ltp chg') || s.includes('ltp change')) return null;
+  if (s === 'ltp' || s.startsWith('ltp ') || s.startsWith('ltp(')) return 'ltp';
   if (s.includes('strike')) return 'strike';
-  if (s === 'iv' || s.startsWith('iv ')) return 'iv';
+  if (s === 'iv' || s.startsWith('iv ') || s.startsWith('iv(')) return 'iv';
   return null;
 }
 
@@ -51,24 +54,38 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
   const ceMap: Partial<Record<ColField, number>> = {};
   const peMap: Partial<Record<ColField, number>> = {};
   let ivIdx = -1;
+  const ivIndices: number[] = [];
   let oiIsLakh = false;
+  let volIsLakh = false;
   let oiIsPerLot = false;
 
   colHeaders.forEach((th, idx) => {
     const raw = (th.textContent ?? '').toLowerCase();
-    if (raw.includes('oi-lakh') || raw.includes('lakh')) oiIsLakh = true;
+    if (raw.includes('oi-lakh') || (raw.includes('lakh') && raw.includes('oi'))) oiIsLakh = true;
+    if (raw.includes('vol') && raw.includes('lakh')) volIsLakh = true;
     const field = classifyHeader(raw);
     if (!field) return;
     if (field === 'iv') {
-      ivIdx = idx;
+      ivIndices.push(idx);
     } else if (idx < strikeIdx) {
       ceMap[field] = idx;
     } else if (idx > strikeIdx) {
       peMap[field] = idx;
     }
   });
+  // Sensibull displays a single shared IV / IV(chg) column adjacent to Strike;
+  // only split into CE/PE IV when two separate IV columns exist.
+  if (ivIndices.length === 1) {
+    ivIdx = ivIndices[0];
+  } else {
+    for (const idx of ivIndices) {
+      if (idx < strikeIdx) ceMap.iv = idx;
+      else if (idx > strikeIdx) peMap.iv = idx;
+      else ivIdx = idx;
+    }
+  }
 
-  const { underlying, spot, spotChangePct } = parseSpotHeader(doc);
+  const { underlying, spot, spotChangePct } = parseSpotHeader(doc, extractSymbolFromUrl(pageUrl) ?? undefined);
   if (!underlying) return null;
   const lotSize = 0; // DOM does not reliably expose lot size; captured API/metacache supplies it
 
@@ -122,8 +139,11 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
     if (ivp !== null) metrics.ivp = { value: ivp, source: 'DOM', updatedAt: ts, page: 'option-chain', underlying, expiry };
   }
 
-  const oiScale = oiIsPerLot ? lotSize : oiIsLakh ? 1e5 : 1;
-  const volScale = oiIsPerLot ? lotSize : oiIsLakh ? 1e5 : 1;
+  const perLotUnknown = oiIsPerLot && lotSize <= 0;
+  // Never drop the entire option chain when Sensibull's "Per Lot" toggle is on;
+  // leave OI/volume at 0 (not fabricated) until API/metacache supplies lotSize.
+  const oiScale = perLotUnknown ? 0 : oiIsPerLot ? lotSize : oiIsLakh ? 1e5 : 1;
+  const volScale = perLotUnknown ? 0 : oiIsPerLot ? lotSize : volIsLakh ? 1e5 : 1;
 
   const calls: Record<number, OptionContract> = {};
   const puts: Record<number, OptionContract> = {};
@@ -137,11 +157,13 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
     if (tds.length < colHeaders.length) continue;
 
     const strikeEl = tds[strikeIdx].querySelector('.strike-value') ?? tds[strikeIdx];
-    const strike = parseCellNumber(strikeEl) ?? parseCompactNumber(tr.getAttribute('id'));
+    const trId = (tr.getAttribute('id') ?? '').trim();
+    const strikeFromId = /^\d+(?:\.\d+)?$/.test(trId) ? Number(trId) : null;
+    const strike = parseCellNumber(strikeEl) ?? strikeFromId;
     if (strike === null || strike <= 0) continue;
 
-    const ivPct = ivIdx >= 0 ? parseCellNumber(tds[ivIdx]) : null;
-    const iv = ivPct !== null && ivPct > 0 ? ivPct / 100 : null;
+    const sharedIvPct = ivIdx >= 0 ? parseCellNumber(tds[ivIdx]) : null;
+    const sharedIv = sharedIvPct !== null && sharedIvPct > 0 ? sharedIvPct / 100 : null;
 
     const isAtm =
       tr.id === 'oc_atm_row' ||
@@ -149,19 +171,23 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
       tds[strikeIdx].id === 'oc_atm_strike';
     if (isAtm) {
       atmStrike = strike;
-      atmIv = iv;
+      atmIv = sharedIv;
     }
 
     const readSide = (map: Partial<Record<ColField, number>>, side: 'CE' | 'PE'): OptionContract | null => {
       const ltpIdx = map.ltp;
       if (ltpIdx === undefined) return null;
       const ltp = parseCellNumber(tds[ltpIdx]);
-      if (ltp === null) return null;
+      if (ltp === null || ltp < 0) return null;
+      const sideIvPct = map.iv !== undefined ? parseCellNumber(tds[map.iv]) : null;
+      const sideIv = sideIvPct !== null && sideIvPct > 0 && sideIvPct <= 500 ? sideIvPct / 100 : null;
+      const iv = sideIv ?? sharedIv;
+      if (isAtm && atmIv === null && iv !== null) atmIv = iv;
       const bidRaw = map.bid !== undefined ? parseCellNumber(tds[map.bid]) : null;
       const askRaw = map.ask !== undefined ? parseCellNumber(tds[map.ask]) : null;
       const validQuote = bidRaw !== null && askRaw !== null && bidRaw > 0 && askRaw >= bidRaw;
       const oiRaw = map.oi !== undefined ? parseCellNumber(tds[map.oi]) ?? 0 : 0;
-      const oi = oiRaw * oiScale;
+      const oi = Math.max(0, oiRaw * oiScale);
       const oiChgPct = map.oiChgPct !== undefined ? parseCellNumber(tds[map.oiChgPct]) : null;
       let oiChange = 0;
       if (oiChgPct !== null && oi > 0 && oiChgPct > -100) {
@@ -169,7 +195,7 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
         oiChange = oi - prev;
       }
       const volRaw = map.volume !== undefined ? parseCellNumber(tds[map.volume]) ?? 0 : 0;
-      const volume = volRaw * volScale;
+      const volume = Math.max(0, volRaw * volScale);
       const delta = map.delta !== undefined ? parseCellNumber(tds[map.delta]) : null;
       const theta = map.theta !== undefined ? parseCellNumber(tds[map.theta]) : null;
       const vega = map.vega !== undefined ? parseCellNumber(tds[map.vega]) : null;
@@ -206,7 +232,11 @@ export function parseOptionChainDom(doc: Document, pageUrl: string, ts = Date.no
               }
             : null,
         isLiquid: ltp >= 0.05 && (oi > 0 || volume > 0),
-        liquidityWarnings: oi === 0 && volume === 0 ? ['Zero OI/Volume'] : [],
+        liquidityWarnings: perLotUnknown
+          ? ['Per-lot OI/volume awaiting API lot size']
+          : oi === 0 && volume === 0
+            ? ['Zero OI/Volume']
+            : [],
         source: 'DOM',
         updatedAt: ts,
         dataUpdatedAt: ts,

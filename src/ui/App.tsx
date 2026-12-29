@@ -3,7 +3,7 @@ import {
   Activity, BarChart3, BookOpen, Compass, Crosshair, FlaskConical, Grid3X3,
   History, Layers, LineChart, Radar, Settings, Sparkles, Table2, Wrench, Zap,
 } from 'lucide-react';
-import { getActiveMarket, normalizeActiveTab, useAppStore, type ActiveTab } from '../store/useAppStore';
+import { STORAGE_V2_KEY, getActiveMarket, normalizeActiveTab, useAppStore, type ActiveTab } from '../store/useAppStore';
 import type { PortBroadcastMessage } from '../types/messages';
 import { MarketBar } from './components/MarketBar';
 import { DashboardView } from './components/DashboardView';
@@ -33,7 +33,7 @@ import { liveStatus } from '../engine/realtime';
 import { ensurePages } from './auto-open-client';
 import { getScannerStatus } from './scanner-client';
 import type { AutoOpenStatus } from '../engine/auto-open';
-import type { ScannerStatus } from './utils/opportunities';
+import { rerankOpportunities, type ScannerStatus } from './utils/opportunities';
 
 type NavGroupId = 'discover' | 'strategies' | 'build' | 'analytics' | 'settings';
 
@@ -135,6 +135,10 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
           useAppStore.getState().setActiveTab(normalizeActiveTab(pendingTab));
           void chrome.storage?.local?.remove?.('sensiedge-pending-tab');
         }
+        const nextV2 = changes[STORAGE_V2_KEY]?.newValue;
+        if (nextV2) {
+          useAppStore.getState().applyExternalStorageState(nextV2);
+        }
       };
       chrome.storage?.onChanged?.addListener(onStorage);
     } catch { /* outside extension */ }
@@ -162,7 +166,6 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
           const delay = Math.min(30_000, 500 * 2 ** Math.min(attempts, 6));
           reconnectRef.current.timer = window.setTimeout(() => {
             connect();
-            requestStateAndScanner();
           }, delay);
         });
         requestStateAndScanner();
@@ -203,20 +206,37 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
   const opportunities = useAppStore((s) => s.opportunities);
   const selectedOpportunityId = useAppStore((s) => s.selectedOpportunityId);
   const scannerStatus = useAppStore((s) => s.scannerStatus);
+  const weights = useAppStore((s) => s.filters.weights);
   useEffect(() => {
     const market = getActiveMarket(hub);
-    const live = liveStatus(market, Date.now(), settings.profit.freshnessMaxAgeSec);
-    const top = opportunities[0] ?? null;
-    const selected = opportunities.find((o) => o.id === selectedOpportunityId) ?? top;
+    const now = Date.now();
+    const live = liveStatus(market, now, settings.profit.freshnessMaxAgeSec);
+    const reranked = rerankOpportunities(opportunities, weights);
+    const top = reranked.find((o) => !o.stale) ?? reranked[0] ?? null;
+    const selected = reranked.find((o) => o.id === selectedOpportunityId) ?? top;
+    const gatesPass = Boolean(selected && !selected.stale && live.status === 'LIVE');
+    const gateReason = !selected
+      ? 'No strategy selected.'
+      : selected.stale || live.status !== 'LIVE'
+        ? 'Data stale — refresh before manual Builder hand-off.'
+        : `Open ${selected.strategy.name} in Sensibull Builder (no order placed).`;
+    const verdict = !selected
+      ? 'NO_TRADE'
+      : selected.breakdown.total >= 70 && !selected.stale
+        ? 'HIGH_CONVICTION'
+        : 'MODERATE';
+    const dataAgeSec =
+      selected?.dataUpdatedAt != null ? Math.max(0, (now - selected.dataUpdatedAt) / 1000) : live.ageSec;
     try {
       void chrome.storage?.local?.set?.({
         'sensiedge-dock-state': {
-          updatedAt: Date.now(),
+          updatedAt: now,
+          verdict,
           dataStatus: live.status,
           scannerState: scannerStatus?.state ?? 'idle',
           topPickLabel: top ? `${top.symbol} ${top.strategy.name}` : null,
           topBalancedScore: top ? top.breakdown.total : null,
-          validStrategyCount: opportunities.length,
+          validStrategyCount: reranked.length,
           selected: selected
             ? {
                 name: selected.strategy.name,
@@ -231,15 +251,15 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
                 })),
               }
             : null,
-          builderWarning: !selected
-            ? 'No strategy selected.'
-            : selected.stale
-              ? 'Data stale — verify live prices in Builder.'
-              : '',
+          gatesPass,
+          gateReason,
+          dataUpdatedAt: selected?.dataUpdatedAt ?? undefined,
+          dataAgeSec,
+          builderWarning: gatesPass ? '' : gateReason,
         },
       });
     } catch { /* outside extension */ }
-  }, [hub, opportunities, selectedOpportunityId, scannerStatus, settings.profit.freshnessMaxAgeSec]);
+  }, [hub, opportunities, selectedOpportunityId, scannerStatus, settings.profit.freshnessMaxAgeSec, weights]);
 
   // Smart alerts: stale feed / wall break / IV spike (per-type toggles in notify).
   const snapshots = useAppStore((s) => s.snapshots);
@@ -247,7 +267,8 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
     if (!hub || !settings.profit.alertsEnabled) return;
     const market = getActiveMarket(hub);
     if (!market) return;
-    for (const a of evaluateSmartAlerts(market, snapshots, Date.now(), settings.profit.freshnessMaxAgeSec)) {
+    const symSnaps = snapshots.filter((r) => r.underlying.toUpperCase() === market.underlying.toUpperCase());
+    for (const a of evaluateSmartAlerts(market, symSnaps, Date.now(), settings.profit.freshnessMaxAgeSec)) {
       notifyOnce(a.key, a.title, a.message, true);
     }
   }, [hub, snapshots, settings.profit]);
@@ -330,7 +351,19 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
           )}
           <main className="main-scroll">
             <FirstRunChecklist />
-            <Suspense fallback={<div className="card" role="status">Loading view…</div>}>{renderView(activeTab)}</Suspense>
+            <Suspense fallback={<div className="card" role="status">Loading view…</div>}>
+              {activeTab === 'settings' || activeTab === 'detail' || activeTab === 'matrix' ? (
+                <div className="card dim" style={{ fontSize: 11 }}>
+                  {activeTab === 'settings'
+                    ? 'Settings are displayed in the left column.'
+                    : activeTab === 'detail'
+                      ? 'Payoff & Strategy Detail are displayed in the right column.'
+                      : 'Scenario Matrix & OI Charts are displayed in the right column.'}
+                </div>
+              ) : (
+                renderView(activeTab)
+              )}
+            </Suspense>
           </main>
         </>
       ) : (
@@ -358,7 +391,19 @@ export function App({ isDashboard }: { isDashboard: boolean }) {
                 ))}
               </div>
             </nav>
-            <Suspense fallback={<div className="card" role="status">Loading view…</div>}>{renderView(activeTab)}</Suspense>
+            <Suspense fallback={<div className="card" role="status">Loading view…</div>}>
+              {activeTab === 'settings' || activeTab === 'detail' || activeTab === 'matrix' ? (
+                <div className="card dim" style={{ fontSize: 11 }}>
+                  {activeTab === 'settings'
+                    ? 'Settings are displayed in the left column.'
+                    : activeTab === 'detail'
+                      ? 'Payoff & Strategy Detail are displayed in the right column.'
+                      : 'Scenario Matrix & OI Charts are displayed in the right column.'}
+                </div>
+              ) : (
+                renderView(activeTab)
+              )}
+            </Suspense>
           </div>
           <div className="dash-col">
             <StrategyDetail />

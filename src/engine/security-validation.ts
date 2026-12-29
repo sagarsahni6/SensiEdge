@@ -16,7 +16,13 @@ export function isSensibullHttpsUrl(raw: string | undefined | null): boolean {
   if (!raw) return false;
   try {
     const url = new URL(raw);
-    return url.protocol === 'https:' && SENSIBULL_HTTPS_HOSTS.has(url.hostname);
+    return (
+      url.protocol === 'https:' &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      SENSIBULL_HTTPS_HOSTS.has(url.hostname)
+    );
   } catch {
     return false;
   }
@@ -27,11 +33,16 @@ export function validateBuilderRedirectUrl(raw: unknown): string | null {
   try {
     const url = new URL(raw);
     if (url.protocol !== 'https:' || !SENSIBULL_HTTPS_HOSTS.has(url.hostname)) return null;
+    if (url.username || url.password || url.port || url.hash) return null;
     if (url.pathname !== '/option-strategy-builder') return null;
-    const redirectId = url.searchParams.get('builder_redirect_id');
-    if (!redirectId || !/^[A-Za-z0-9._-]{1,256}$/.test(redirectId)) return null;
-    for (const key of url.searchParams.keys()) {
+    const redirectIds = url.searchParams.getAll('builder_redirect_id');
+    if (redirectIds.length !== 1 || !/^[A-Za-z0-9._-]{1,256}$/.test(redirectIds[0])) return null;
+    for (const [key, value] of url.searchParams.entries()) {
       if (!['builder_redirect_id', 'instrument_symbol', 'tradingsymbol'].includes(key)) return null;
+      if (key !== 'builder_redirect_id' && !/^[A-Za-z0-9&._-]{1,64}$/.test(value)) return null;
+    }
+    for (const symKey of ['instrument_symbol', 'tradingsymbol']) {
+      if (url.searchParams.getAll(symKey).length > 1) return null;
     }
     return url.toString();
   } catch {
@@ -56,7 +67,7 @@ export function validateActiveFetchUrl(raw: unknown): string | null {
     return null;
   }
   if (url.protocol !== 'https:' || url.hostname !== 'oxide.sensibull.com') return null;
-  if (url.username || url.password || url.hash) return null;
+  if (url.username || url.password || url.port || url.hash) return null;
   const decodedPath = (() => {
     try { return decodeURIComponent(url.pathname); } catch { return ''; }
   })();
@@ -101,24 +112,38 @@ function validateContract(raw: unknown, expectedUnderlying?: string): boolean {
   for (const key of ['bid', 'ask', 'bidQty', 'askQty']) {
     if (c[key] !== undefined && c[key] !== null && (!isFiniteNumber(c[key]) || (c[key] as number) < 0)) return false;
   }
+  if (c.iv !== undefined && c.iv !== null && (!isFiniteNumber(c.iv) || (c.iv as number) < 0 || (c.iv as number) > 500)) {
+    return false;
+  }
+  if (c.greeks !== undefined && c.greeks !== null) {
+    if (typeof c.greeks !== 'object' || Array.isArray(c.greeks)) return false;
+    for (const v of Object.values(c.greeks as Record<string, unknown>)) {
+      if (v !== undefined && v !== null && !isFiniteNumber(v)) return false;
+    }
+  }
   if (typeof c.tradingsymbol === 'string' && c.tradingsymbol.length > 128) return false;
   return true;
 }
 
-function validateChain(raw: unknown, expectedUnderlying: string): boolean {
+function validateChain(raw: unknown, expectedUnderlying: string, expectedExpiryKey?: string): boolean {
   if (!raw || typeof raw !== 'object') return false;
   const chain = raw as Record<string, unknown>;
   if (!isValidCalendarExpiry(chain.expiry)) return false;
+  if (expectedExpiryKey && chain.expiry !== expectedExpiryKey) return false;
+  for (const key of ['atmStrike', 'atmIv', 'futurePrice', 'futureOi', 'futureOiChange']) {
+    if (chain[key] !== undefined && chain[key] !== null && !isFiniteNumber(chain[key])) return false;
+  }
   for (const side of ['calls', 'puts'] as const) {
     const contracts = chain[side];
     if (!contracts || typeof contracts !== 'object' || Array.isArray(contracts)) return false;
     const entries = Object.entries(contracts as Record<string, unknown>);
     if (entries.length > 1000) return false;
     for (const [strikeKey, contract] of entries) {
-      if (!Number.isFinite(Number(strikeKey))) return false;
+      if (!strikeKey.trim() || !isFiniteNumber(Number(strikeKey))) return false;
       if (!validateContract(contract, expectedUnderlying)) return false;
       const c = contract as Record<string, unknown>;
       if (c.expiry !== chain.expiry) return false;
+      if (Math.abs(Number(strikeKey) - (c.strike as number)) > 1e-6) return false;
     }
   }
   return true;
@@ -167,8 +192,31 @@ export function validateIngestEvent(raw: unknown): IngestValidationResult {
     const entries = Object.entries(ev.chains as Record<string, unknown>);
     if (entries.length > 32) return { ok: false, reason: 'INGEST contains too many expiries.' };
     for (const [expiry, chain] of entries) {
-      if (!isValidCalendarExpiry(expiry) || !validateChain(chain, ev.underlying)) {
+      if (!isValidCalendarExpiry(expiry) || !validateChain(chain, ev.underlying, expiry)) {
         return { ok: false, reason: 'INGEST chains failed identity/schema validation.' };
+      }
+    }
+  }
+  if (ev.spotPrice !== undefined && ev.spotPrice !== null && (!isFiniteNumber(ev.spotPrice) || (ev.spotPrice as number) < 0)) {
+    return { ok: false, reason: 'INGEST spotPrice invalid.' };
+  }
+  if (ev.spotChangePct !== undefined && ev.spotChangePct !== null && !isFiniteNumber(ev.spotChangePct)) {
+    return { ok: false, reason: 'INGEST spotChangePct invalid.' };
+  }
+  if (ev.lotSize !== undefined && ev.lotSize !== null && (!isFiniteNumber(ev.lotSize) || (ev.lotSize as number) < 0)) {
+    return { ok: false, reason: 'INGEST lotSize invalid.' };
+  }
+  if (ev.symbolLotSizes !== undefined) {
+    if (!ev.symbolLotSizes || typeof ev.symbolLotSizes !== 'object' || Array.isArray(ev.symbolLotSizes)) {
+      return { ok: false, reason: 'INGEST symbolLotSizes shape invalid.' };
+    }
+    const entries = Object.entries(ev.symbolLotSizes as Record<string, unknown>);
+    if (entries.length > 500) {
+      return { ok: false, reason: 'INGEST symbolLotSizes exceeds size limit.' };
+    }
+    for (const [symKey, val] of entries) {
+      if (!/^[A-Z0-9&._-]{1,32}$/.test(symKey) || !isFiniteNumber(val) || val <= 0 || val > 1_000_000) {
+        return { ok: false, reason: 'INGEST symbolLotSizes entry invalid.' };
       }
     }
   }
@@ -201,6 +249,7 @@ export function validateIngestEvent(raw: unknown): IngestValidationResult {
 
 export function redactLogMessage(message: string): string {
   return message
-    .replace(/(token|cookie|password|secret|authorization|device[-_ ]?id)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .replace(/(["']?(?:token|cookie|password|secret|authorization|device[-_ ]?id|api[-_ ]?key)["']?\s*[:=]\s*["']?)(?:Bearer\s+)?[^\s,;'"}\]]+/gi, '$1[redacted]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
     .slice(0, 500);
 }

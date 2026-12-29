@@ -149,17 +149,20 @@ export function buildAutoSuggestReport(
   const history = historicalAccuracyByFamily(journalEntries);
   const scanRes = generateRankedStrategies({
     market,
-    filters: { ...baseFilters, mode: 'auto', maxResults: 200 },
+    filters: { ...baseFilters, mode: 'auto', maxResults: Number.MAX_SAFE_INTEGER },
     pricing,
     charges,
     margin,
     nowMs,
     historicalAccuracyByFamily: history,
   });
-  const regime = scanRes.regime ?? classifyMarketRegime(market, snapshotsBySymbol[market.underlying] ?? []);
+  const symSnaps = snapshotsBySymbol[market.underlying] ?? [];
+  const regime = symSnaps.length > 0
+    ? classifyMarketRegime(market, symSnaps)
+    : scanRes.regime ?? classifyMarketRegime(market, []);
   const gammaBlast = predictGammaBlast(
     market,
-    snapshotsBySymbol[market.underlying] ?? [],
+    symSnaps,
     pricing,
     charges,
     margin,

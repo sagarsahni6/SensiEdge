@@ -148,7 +148,19 @@ export function solveImpliedVolatility(
   rate: number,
   optionType: OptionType,
 ): number | null {
-  if (tYears <= 1e-7 || forward <= 0 || strike <= 0 || marketPrice <= 0) return null;
+  if (
+    !Number.isFinite(marketPrice) ||
+    !Number.isFinite(forward) ||
+    !Number.isFinite(strike) ||
+    !Number.isFinite(tYears) ||
+    !Number.isFinite(rate) ||
+    tYears <= 1e-7 ||
+    forward <= 0 ||
+    strike <= 0 ||
+    marketPrice <= 0
+  ) {
+    return null;
+  }
   const disc = Math.exp(-rate * tYears);
   const intrinsicDisc = disc * (optionType === 'CE' ? Math.max(0, forward - strike) : Math.max(0, strike - forward));
   const upperBound = disc * (optionType === 'CE' ? forward : strike);

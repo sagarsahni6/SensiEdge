@@ -13,11 +13,18 @@ export function parseOiChartsDom(doc: Document, pageUrl: string, ts = Date.now()
   if (!hasPage) return null;
 
   const { underlying, spot, spotChangePct } = parseSpotHeader(doc);
+  if (!underlying) return null;
   const metrics: IntradayChartMetrics = {};
 
   const setNum = <K extends keyof IntradayChartMetrics>(key: K, val: number | null) => {
     if (val === null || !Number.isFinite(val)) return;
-    metrics[key] = { value: val, source: 'DOM', updatedAt: ts, page: 'open-interest' } as IntradayChartMetrics[K];
+    metrics[key] = {
+      value: val,
+      source: 'DOM',
+      updatedAt: ts,
+      page: 'open-interest',
+      underlying,
+    } as IntradayChartMetrics[K];
   };
 
   // Detect active tab via Radix trigger
@@ -57,7 +64,8 @@ export function parseOiChartsDom(doc: Document, pageUrl: string, ts = Date.now()
     if (pairedPut) setNum('putOiChange', parseCompactNumber(pairedPut[1]));
   }
 
-  const openSpotM = pageText.match(new RegExp(`${underlying}\\s+at\\s+9:15\\s*AM\\s*(?:${underlying}\\s+at\\s+\\d{1,2}:\\d{2}\\s*[AP]M\\s*)?(\\d{3,6}(?:\\.\\d+)?)`, 'i'));
+  const escapedUnd = underlying.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const openSpotM = pageText.match(new RegExp(`${escapedUnd}\\s+at\\s+9:15\\s*AM\\s*(?:${escapedUnd}\\s+at\\s+\\d{1,2}:\\d{2}\\s*[AP]M\\s*)?(\\d{3,6}(?:\\.\\d+)?)`, 'i'));
   if (openSpotM) setNum('spotAtOpen', parseCompactNumber(openSpotM[1]));
 
   const refreshM = pageText.match(/OI last refreshed time\s*[-–—]\s*([^|]+?)(?:Data is refreshed|$)/i);
@@ -67,6 +75,7 @@ export function parseOiChartsDom(doc: Document, pageUrl: string, ts = Date.now()
       source: 'DOM',
       updatedAt: ts,
       page: 'open-interest',
+      underlying,
     };
   }
 

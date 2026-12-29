@@ -75,7 +75,14 @@ export function replaySnapshots(
     const probe: UnderlyingMarketState = {
       ...m,
       spotPrice: { value: r.spot, source: 'API', updatedAt: r.ts },
-      spotChangePct: { value: 0, source: 'API', updatedAt: r.ts },
+      spotChangePct: null,
+      chains: {},
+      metrics: {
+        ...(r.pcr !== null ? { pcr: { value: r.pcr, source: 'API', updatedAt: r.ts } } : {}),
+        ...(r.maxPain !== null ? { maxPain: { value: r.maxPain, source: 'API', updatedAt: r.ts } } : {}),
+        ...(r.atmIv !== null ? { optionIv: { value: r.atmIv, source: 'API', updatedAt: r.ts } } : {}),
+      },
+      oiProfile: [],
     };
     return {
       ts: r.ts, spot: r.spot, atmIv: r.atmIv, pcr: r.pcr, maxPain: r.maxPain,

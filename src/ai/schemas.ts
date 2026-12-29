@@ -8,6 +8,12 @@ import type {
 import { redactSecrets } from './types';
 
 function extractJson(text: string): unknown {
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  if (fence?.[1]) {
+    try {
+      return JSON.parse(fence[1].trim());
+    } catch { /* fall through */ }
+  }
   const cleaned = text.replace(/```(?:json)?/gi, '').trim();
   try {
     return JSON.parse(cleaned);
@@ -62,14 +68,18 @@ export function parseJudgeReview(
 ): AiJudgeReview {
   const o = record(extractJson(text));
   const base = parseStructuredReview(text);
+  const rawScore = o.ai_review_score ?? o.aiReviewScore;
+  if (typeof rawScore !== 'number' || !Number.isFinite(rawScore)) {
+    throw new Error('Judge review missing numeric ai_review_score.');
+  }
   const agreement = o.agreement_level ?? o.agreementLevel;
+  if (agreement !== 'high' && agreement !== 'medium' && agreement !== 'low' && agreement !== 'insufficient_data') {
+    throw new Error('Judge review missing valid agreement_level.');
+  }
   return {
     ...base,
-    aiReviewScore: score(o.ai_review_score ?? o.aiReviewScore),
-    agreementLevel:
-      agreement === 'high' || agreement === 'medium' || agreement === 'low'
-        ? agreement
-        : 'insufficient_data',
+    aiReviewScore: Math.max(0, Math.min(100, Math.round(rawScore))),
+    agreementLevel: agreement,
     mainRisk: str(o.main_risk ?? o.mainRisk, 500) || base.risks[0] || 'No main risk returned.',
     analystSummary: analyst.summary,
     criticSummary: critic.summary,
@@ -99,13 +109,15 @@ export function parseEventExtraction(text: string): AiEventExtraction {
 }
 
 const FACT_PATTERNS: Array<{ key: string; label: string; pattern: RegExp; tolerance: number }> = [
-  { key: 'popPct', label: 'POP', pattern: /\bPOP\b[^0-9-]{0,24}(-?\d+(?:\.\d+)?)\s*%/i, tolerance: 1.5 },
-  { key: 'roiPct', label: 'ROI', pattern: /\bROI\b[^0-9-]{0,24}(-?\d+(?:\.\d+)?)\s*%/i, tolerance: 1.5 },
-  { key: 'balancedScore', label: 'Balanced Score', pattern: /\bBalanced Score\b[^0-9-]{0,24}(-?\d+(?:\.\d+)?)/i, tolerance: 1.5 },
-  { key: 'expectedValue', label: 'EV', pattern: /\bEV\b[^0-9-]{0,24}(?:₹|Rs\.?|INR)?\s*(-?[\d,]+(?:\.\d+)?)/i, tolerance: 25 },
-  { key: 'maxLoss', label: 'Max loss', pattern: /\bMax(?:imum)? loss\b[^0-9-]{0,24}(?:₹|Rs\.?|INR)?\s*(-?[\d,]+(?:\.\d+)?)/i, tolerance: 25 },
-  { key: 'maxProfit', label: 'Max profit', pattern: /\bMax(?:imum)? profit\b[^0-9-]{0,24}(?:₹|Rs\.?|INR)?\s*(-?[\d,]+(?:\.\d+)?)/i, tolerance: 25 },
+  { key: 'popPct', label: 'POP', pattern: /\bPOP\b(?:\s*\([^)]{0,32}\))?[^0-9]{0,20}(-?\d+(?:\.\d+)?)\s*%/i, tolerance: 1.5 },
+  { key: 'roiPct', label: 'ROI', pattern: /\bROI\b(?:\s*\([^)]{0,32}\))?[^0-9]{0,20}(-?\d+(?:\.\d+)?)\s*%/i, tolerance: 1.5 },
+  { key: 'balancedScore', label: 'Balanced Score', pattern: /\bBalanced Score\b[^0-9]{0,20}(-?\d+(?:\.\d+)?)/i, tolerance: 1.5 },
+  { key: 'expectedValue', label: 'EV', pattern: /\bEV\b[^0-9+-]{0,20}((?:-\s*(?:₹|Rs\.?|INR)\s*|(?:₹|Rs\.?|INR)\s*-?|-)[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?)/i, tolerance: 25 },
+  { key: 'maxLoss', label: 'Max loss', pattern: /\bMax(?:imum)? loss\b[^0-9+-]{0,20}((?:-\s*(?:₹|Rs\.?|INR)\s*|(?:₹|Rs\.?|INR)\s*-?|-)[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?)/i, tolerance: 25 },
+  { key: 'maxProfit', label: 'Max profit', pattern: /\bMax(?:imum)? profit\b[^0-9+-]{0,20}((?:-\s*(?:₹|Rs\.?|INR)\s*|(?:₹|Rs\.?|INR)\s*-?|-)[\d,]+(?:\.\d+)?|[\d,]+(?:\.\d+)?)/i, tolerance: 25 },
 ];
+
+const MULTI_CANDIDATE_FEATURES = new Set<AiSnapshot['feature']>(['compare', 'market-brief', 'ask']);
 
 /**
  * Cross-check labelled numbers in AI text against deterministic snapshot
@@ -113,22 +125,46 @@ const FACT_PATTERNS: Array<{ key: string; label: string; pattern: RegExp; tolera
  */
 export function numericCrossCheckWarnings(text: string, snapshot: AiSnapshot): string[] {
   const warnings: string[] = [];
-  for (const fact of FACT_PATTERNS) {
-    const expected = snapshot.numericFacts[fact.key];
-    if (expected === null || expected === undefined) continue;
-    const match = text.match(fact.pattern);
-    if (!match) continue;
-    const quoted = Number(match[1].replace(/,/g, ''));
-    if (!Number.isFinite(quoted)) continue;
-    const tolerance = Math.max(fact.tolerance, Math.abs(expected) * 0.03);
-    if (Math.abs(quoted - expected) > tolerance) {
-      warnings.push(
-        `AI quoted ${fact.label} ${quoted}, but deterministic snapshot value is ${expected}. Trust the snapshot.`,
-      );
+  if (!MULTI_CANDIDATE_FEATURES.has(snapshot.feature)) {
+    for (const fact of FACT_PATTERNS) {
+      const expected = snapshot.numericFacts[fact.key];
+      if (expected === null || expected === undefined) continue;
+      const match = text.match(fact.pattern);
+      if (!match) continue;
+      const raw = match[1].replace(/(?:₹|Rs\.?|INR|,|\s)/gi, '');
+      const quoted = Number(raw);
+      if (!Number.isFinite(quoted)) continue;
+      const tolerance = Math.max(fact.tolerance, Math.abs(expected) * 0.03);
+      if (Math.abs(quoted - expected) > tolerance) {
+        warnings.push(
+          `AI quoted ${fact.label} ${quoted}, but deterministic snapshot value is ${expected}. Trust the snapshot.`,
+        );
+      }
     }
   }
   if (snapshot.stale) warnings.push('Snapshot data was STALE when this AI output was generated.');
   return warnings;
+}
+
+function findForbiddenKey(value: unknown, forbiddenLower: Set<string>): string | null {
+  if (!value || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const hit = findForbiddenKey(item, forbiddenLower);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (forbiddenLower.has(k.toLowerCase())) return k;
+    const hit = findForbiddenKey(v, forbiddenLower);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function validTimestamp(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 8.64e15 ? v : null;
 }
 
 export function validateAiSnapshot(raw: unknown): AiSnapshot {
@@ -143,11 +179,14 @@ export function validateAiSnapshot(raw: unknown): AiSnapshot {
   const data = record(o.data);
   const serialized = JSON.stringify(data);
   if (serialized.length > 60_000) throw new Error('AI snapshot too large; summarize before sending.');
-  const forbidden = ['cookie', 'device_id', 'deviceId', 'brokerId', 'password', 'access_token', 'session_token'];
-  for (const key of forbidden) {
-    if (serialized.toLowerCase().includes(`"${key.toLowerCase()}"`)) {
-      throw new Error(`AI snapshot contains forbidden field: ${key}`);
-    }
+  const forbidden = new Set([
+    'cookie', 'cookies', 'device_id', 'deviceid', 'brokerid', 'password',
+    'access_token', 'session_token', 'refresh_token', 'id_token',
+    'api_key', 'apikey', 'authorization', 'bearer', 'secret',
+  ]);
+  const badKey = findForbiddenKey(data, forbidden);
+  if (badKey) {
+    throw new Error(`AI snapshot contains forbidden field: ${badKey}`);
   }
   const numericFacts: Record<string, number | null> = {};
   for (const [k, v] of Object.entries(record(o.numericFacts))) {
@@ -157,12 +196,12 @@ export function validateAiSnapshot(raw: unknown): AiSnapshot {
     version: 1,
     feature: o.feature as AiSnapshot['feature'],
     title: str(o.title, 200) || 'SensiEdge snapshot',
-    createdAt: typeof o.createdAt === 'number' ? o.createdAt : Date.now(),
-    dataUpdatedAt: typeof o.dataUpdatedAt === 'number' ? o.dataUpdatedAt : null,
+    createdAt: validTimestamp(o.createdAt) ?? Date.now(),
+    dataUpdatedAt: validTimestamp(o.dataUpdatedAt),
     stale: o.stale === true,
     data,
     numericFacts,
-    untrustedText: typeof o.untrustedText === 'string' ? o.untrustedText.slice(0, 20_000) : undefined,
-    question: typeof o.question === 'string' ? o.question.slice(0, 1000) : undefined,
+    untrustedText: typeof o.untrustedText === 'string' ? redactSecrets(o.untrustedText).slice(0, 20_000) : undefined,
+    question: typeof o.question === 'string' ? redactSecrets(o.question).slice(0, 1000) : undefined,
   };
 }

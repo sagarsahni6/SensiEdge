@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { payloadPreview } from '../../ai/snapshot-builder';
 import type { AiResult, AiSnapshot } from '../../ai/types';
 import { useAppStore } from '../../store/useAppStore';
@@ -91,6 +91,14 @@ export function AiPanel(props: {
   const [preview, setPreview] = useState('');
   const requestRef = useRef<string>('');
 
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try { window.speechSynthesis.cancel(); } catch { /* ignore */ }
+      }
+    };
+  }, []);
+
   const run = async () => {
     const snapshot = props.snapshot();
     if (!snapshot) {
@@ -102,19 +110,24 @@ export function AiPanel(props: {
     setStreamText('');
     const requestId = `ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     requestRef.current = requestId;
-    const outcome = await runAi({
-      settings: ai,
-      snapshot,
-      requestId,
-      onToken: setStreamText,
-    });
-    setBusy(false);
-    if (outcome.status) setAiStatus(outcome.status);
-    if (outcome.result) {
-      setAiResult(props.resultKey, outcome.result);
-      props.onResult?.(outcome.result);
-    } else {
-      setError(outcome.error ?? 'AI request failed.');
+    try {
+      const outcome = await runAi({
+        settings: ai,
+        snapshot,
+        requestId,
+        onToken: setStreamText,
+      });
+      if (outcome.status) setAiStatus(outcome.status);
+      if (outcome.result) {
+        setAiResult(props.resultKey, outcome.result);
+        props.onResult?.(outcome.result);
+      } else {
+        setError(outcome.error ?? 'AI request failed.');
+      }
+    } catch (err) {
+      setError(String(err instanceof Error ? err.message : err));
+    } finally {
+      setBusy(false);
     }
   };
 
